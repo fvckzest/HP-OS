@@ -932,7 +932,7 @@ async function writeEventPatch(client: PoolClient, site: AuthenticatedSite, even
   if (merged.publication_status === "published") validatePublish(merged);
   const result = await client.query(`update hpos.events set version=version+1, updated_at=clock_timestamp(), updated_actor_type=$3, updated_actor_reference=$4 where site_id=$1 and id=$2`, [site.siteId, eventId, input.actor.type, input.actor.reference]);
   void result;
-  await client.query(`update hpos.ticket_offerings set sales_ever_configured=(sales_ever_configured or (price_amount is not null and capacity is not null and sales_opens_at is not null and sales_closes_at is not null)) where event_id=$1`, [eventId]);
+  await client.query(`update hpos.ticket_offerings set sales_ever_configured=(sales_ever_configured or (price_amount is not null and capacity is not null and sales_opens_at is not null and sales_closes_at is not null)) where event_id=$1 and site_id=$2`, [eventId, site.siteId]);
   if (merged.publication_status === "published") {
     const changedFields = changedArrivalFields(current, merged);
     await enqueueEventChangeNotifications(client, site.siteId, merged, changedFields);

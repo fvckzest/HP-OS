@@ -37,6 +37,8 @@ Next.js manages `next-env.d.ts` and the `.next/` directory locally; both are exc
 
 The public HP-OS website lives in `web/` as a separate Next.js application. Run it locally with `pnpm --dir web dev` and open `http://127.0.0.1:3100`. For a separate deployment, set the deployment project root to `web/`. The HP-OS API remains in the repository root.
 
+The API and website have separate dependency lockfiles. After dependency changes, run `pnpm audit --prod` at the repository root and in `web/` to check each production dependency set.
+
 Application code lives in `src/`: `src/app/` contains Next.js pages and routes, and `src/server/` contains HP-OS server logic. The `@/` import alias points to `src/`. Operational commands and verification scripts live in `scripts/`; database configuration and migrations live in `supabase/`; settled guidance lives in `docs/`. `CONTEXT.md` remains at the root as the domain glossary.
 
 Tool configuration, dependency files, `README.md`, and `AGENTS.md` remain at the root. Generated TypeScript cache data lives in `.next/cache/`. macOS `.DS_Store` metadata is excluded from Git.

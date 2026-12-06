@@ -187,12 +187,27 @@ async function verifyNotificationApi(site, otherSite) {
 
   const claimBody = { limit: 1, kinds: ["tickets_ready"], actor };
   const claimKey = randomUUID();
+  const foreignClaim = await api(otherSite, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: claimKey, body: claimBody });
+  assert(foreignClaim.status === 200 && foreignClaim.data.data.jobs.length === 0, "Another Site could claim this notification job.");
   const claim = await api(site, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: claimKey, body: claimBody });
   assert(claim.status === 200 && claim.data.data.jobs.length === 1, "The API did not claim the seeded job.");
   const claimedJob = claim.data.data.jobs[0];
   assert(claimedJob.job_id === ticketJobId && claimedJob.lease_fence === 1, "The claim did not return the initial lease fence.");
+  const foreignRenew = await api(otherSite, `/v1/admin/notification-jobs/claims/${claim.data.data.claim_id}/renew`, {
+    method: "POST", idempotencyKey: randomUUID(), body: { actor },
+  });
+  const foreignOutcome = await api(otherSite, `/v1/admin/notification-jobs/${ticketJobId}/outcome-reports`, {
+    method: "POST", idempotencyKey: randomUUID(),
+    body: { claim_id: claim.data.data.claim_id, lease_fence: 1, outcome: "completed", provider_message_reference: "foreign-reference", observed_at: new Date().toISOString(), error_code: null, actor },
+  });
+  assert(foreignRenew.status === 409 && foreignRenew.data?.error?.code === "claim_conflict" && foreignOutcome.status === 404, "Another Site could renew the claim or report an outcome for the job.");
+  const unchanged = await api(site, `/v1/admin/notification-jobs/${ticketJobId}`);
+  assert(unchanged.status === 200 && unchanged.data.data.status === "pending", "A foreign request changed the notification job.");
   const replayedClaim = await api(site, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: claimKey, body: claimBody });
   assert(replayedClaim.status === 200 && replayedClaim.data.data.claim_id === claim.data.data.claim_id, "A same-key claim retry did not replay the original claim.");
+  const foreignReplay = await api(otherSite, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: claimKey, body: claimBody });
+  assert(foreignReplay.status === 200 && foreignReplay.data.data.jobs.length === 0 && foreignReplay.data.data.claim_id === null,
+    "Another Site received the owner's saved idempotency response.");
   const overlappingClaim = await api(site, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: randomUUID(), body: claimBody });
   assert(overlappingClaim.status === 200 && overlappingClaim.data.data.jobs.length === 0, "An overlapping Site worker claimed an already leased job.");
 
@@ -238,6 +253,8 @@ async function verifyNotificationApi(site, otherSite) {
     observed_at: new Date().toISOString(),
     actor,
   };
+  const foreignDelivery = await api(otherSite, `/v1/admin/notification-jobs/${ticketJobId}/delivery-reports`, { method: "POST", idempotencyKey: randomUUID(), body: deliveryBody });
+  assert(foreignDelivery.status === 404, "Another Site could report delivery for this notification job.");
   const delivery = await api(site, `/v1/admin/notification-jobs/${ticketJobId}/delivery-reports`, { method: "POST", idempotencyKey: randomUUID(), body: deliveryBody });
   assert(delivery.status === 200 && delivery.data.data.delivery_status === "delivered" && delivery.data.data.delivery_reports.length === 1, "The API did not accept and expose the provider delivery report.");
 
@@ -336,6 +353,10 @@ async function main() {
   app = startApp();
   try {
     await waitForReady(app);
+    for (const authorization of [null, "Bearer incorrect-secret"]) {
+      const response = await fetch(`${origin}/api/cron/process`, { headers: authorization ? { Authorization: authorization } : {} });
+      assert(response.status === 401, "Scheduled processing accepted a missing or incorrect cron secret.");
+    }
     const site = await createSiteFixture("Notification verification Site");
     const otherSite = await createSiteFixture("Notification isolation Site");
     await verifyLegacyIdempotencyReplay(site);

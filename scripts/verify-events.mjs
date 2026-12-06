@@ -990,6 +990,12 @@ async function verifyPaymentReportsAndTicketIssuance(site) {
     method: "POST", idempotencyKey: randomUUID(), body: { quantity: 1 },
   });
   assert(quote.status === 201, "The Issue #30 fixture could not create a quote.");
+  const foreignSite = createSharedConnectionSiteFixture(site);
+  const foreignQuote = await api(foreignSite, "/v1/public/orders", {
+    method: "POST", idempotencyKey: randomUUID(),
+    body: { quote_id: quote.data.data.quote_id, buyer: { name: "Foreign Buyer", email: "foreign@example.test" } },
+  });
+  assert(foreignQuote.status === 404, "A Site sharing the payment connection could create an Order using another Site's quote.");
   const order = await api(site, "/v1/public/orders", {
     method: "POST", idempotencyKey: randomUUID(),
     body: { quote_id: quote.data.data.quote_id, buyer: { name: "Ticket Buyer", email: "ticket@example.test" } },
@@ -1012,6 +1018,77 @@ async function verifyPaymentReportsAndTicketIssuance(site) {
   assert(registered.status === 200, "The Issue #30 fixture could not register the provider checkout: " + JSON.stringify(registered.data));
 
   const orderId = order.data.data.order_id;
+  const foreignActor = { type: "system", reference: "test:authorization-isolation" };
+  const observedAt = new Date().toISOString();
+  const report = {
+    connection_id: site.connectionId, source_reference: `foreign-${randomUUID()}`,
+    provider_checkout_reference: checkoutReference, provider_payment_reference: "foreign-payment",
+    outcome: "paid", observed_at: observedAt, payment_started_at: observedAt,
+    provider_can_take_payment: false, amount: 2500, currency: "USD",
+  };
+  const feeCommon = { actor: foreignActor, attempt_id: attemptId, connection_id: site.connectionId,
+    scope_type: "payment", scope_reference: "foreign-payment", category: "processing", observed_at: observedAt };
+  async function ownerSnapshot() {
+    const result = await pool.query(
+      `select e.version as event_version, e.sales_paused, o.version as order_version,
+              o.payment_status, o.delivery_email, a.version as attempt_version, a.status as attempt_status,
+              (select count(*)::integer from hpos.refunds where site_id = $1 and order_id = $3) as refunds,
+              (select count(*)::integer from hpos.fee_records where site_id = $1 and order_id = $3) as fees
+       from hpos.events e join hpos.orders o on o.site_id = e.site_id and o.event_id = e.id
+       join hpos.payment_attempts a on a.site_id = o.site_id and a.order_id = o.id
+       where e.site_id = $1 and e.id = $2 and o.id = $3 and a.id = $4`,
+      [site.siteId, event.event_id, orderId, attemptId],
+    );
+    assert(result.rows.length === 1, "The owner snapshot fixture is missing.");
+    return result.rows[0];
+  }
+  const beforeForeignRequests = await ownerSnapshot();
+  const deniedReads = [
+    `/v1/public/events/${event.event_id}`, `/v1/admin/events/${event.event_id}`,
+    `/v1/admin/events/${event.event_id}/orders`, `/v1/admin/events/${event.event_id}/tickets`,
+    `/v1/admin/events/${event.event_id}/totals`, `/v1/public/orders/${order.data.data.order_token}`,
+    `/v1/admin/orders/${orderId}`, `/v1/admin/orders/${orderId}/payment-status`,
+    `/v1/admin/payment-attempts/${attemptId}`,
+  ];
+  for (const [route, foreignId] of [["/v1/public/events?period=current", event.event_id], ["/v1/admin/events", event.event_id], ["/v1/admin/payment-attempts", attemptId]]) {
+    const response = await api(foreignSite, route);
+    assert(response.status === 200 && !JSON.stringify(response.data.data).includes(foreignId), `A Site-scoped list exposed another Site's record: ${route}.`);
+  }
+  for (const route of deniedReads) {
+    const response = await api(foreignSite, route);
+    assert(response.status === 404, `A Site sharing the payment connection could read another Site's resource: ${route} (${response.status}).`);
+  }
+  const deniedWrites = [
+    [`/v1/admin/events/${event.event_id}`, "PATCH", { actor: foreignActor, expected_version: event.version, title: "Foreign edit" }],
+    [`/v1/admin/events/${event.event_id}/actions/stop_sales`, "POST", { actor: foreignActor, expected_version: event.version }],
+    [`/v1/admin/events/${event.event_id}/provider-mappings/${site.connectionId}`, "PUT", { actor: foreignActor, expected_version: event.version, resource_type: "square_item_variation", resource_reference: "foreign-mapping", verified_at: observedAt }],
+    [`/v1/admin/events/${event.event_id}/provider-mappings/${site.connectionId}`, "DELETE", { actor: foreignActor, expected_version: event.version }],
+    [`/v1/public/events/${event.event_id}/quotes`, "POST", { quantity: 1 }],
+    [`/v1/admin/events/${event.event_id}/ticket-lookup`, "POST", { order_reference: order.data.data.order_reference }],
+    [`/v1/admin/orders/${orderId}/payment-attempts`, "POST", { actor: foreignActor }],
+    [`/v1/admin/payment-attempts/${attemptId}/checkout-reference`, "POST", { actor: foreignActor, connection_id: site.connectionId, provider_checkout_reference: checkoutReference, provider_can_take_payment: true }],
+    [`/v1/admin/payment-attempts/${attemptId}/setup-failure`, "POST", { actor: foreignActor, reason: "provider_unavailable", provider_checkout_closed: true, payment_outcome: "not_started" }],
+    [`/v1/admin/payment-attempts/${attemptId}/closure-reports`, "POST", { actor: foreignActor, connection_id: site.connectionId, source_reference: `foreign-${randomUUID()}`, provider_checkout_reference: checkoutReference, observed_at: observedAt, provider_checkout_closed: true, payment_outcome: "canceled" }],
+    [`/v1/admin/payment-attempts/${attemptId}/payment-reports`, "POST", report],
+    [`/v1/admin/payment-attempts/${attemptId}/actions/resolve`, "POST", { actor: foreignActor, expected_version: 1, reason: "Synthetic test", verification_reference: "test:evidence", report }],
+    [`/v1/admin/orders/${orderId}/refund-reports`, "POST", { attempt_id: attemptId, connection_id: site.connectionId, provider_payment_reference: "foreign-payment", provider_refund_reference: "foreign-refund", source_reference: `foreign-${randomUUID()}`, outcome: "completed", amount: 1, currency: "USD", observed_at: observedAt }],
+    [`/v1/admin/orders/${orderId}/fee-reports`, "POST", { ...feeCommon, source_reference: `foreign-${randomUUID()}`, source_revision: 1, direction: "charge", amount: 1, currency: "USD" }],
+    [`/v1/admin/orders/${orderId}/fee-confirmations`, "POST", { ...feeCommon, totals: [{ currency: "USD", charged: 0, returned: 0 }] }],
+    [`/v1/admin/orders/${orderId}/actions/retry_ticket_issuance`, "POST", { actor: foreignActor, expected_version: 1 }],
+    [`/v1/admin/orders/${orderId}/actions/resend_ticket_email`, "POST", { actor: foreignActor, expected_version: 1 }],
+    [`/v1/admin/orders/${orderId}/actions/correct_delivery_email`, "POST", { actor: foreignActor, expected_version: 1, email: "foreign@example.test", reason: "Synthetic test", verification_reference: "test:evidence" }],
+  ];
+  for (const [route, method, body] of deniedWrites) {
+    const response = await api(foreignSite, route, { method, idempotencyKey: randomUUID(), body });
+    const deniedFee = (route.endsWith("/fee-reports") || route.endsWith("/fee-confirmations"))
+      && response.status === 409 && response.data?.error?.code === "fee_report_conflict";
+    assert(response.status === 404 || deniedFee, `A cross-Site operation was not rejected at the resource boundary: ${method} ${route} (${response.status}, ${JSON.stringify(response.data)}).`);
+  }
+  const stillOwned = await api(site, `/v1/admin/payment-attempts/${attemptId}`);
+  assert(stillOwned.status === 200 && stillOwned.data.data.status === "open" && stillOwned.data.data.provider_checkout_reference === checkoutReference,
+    "Cross-Site write attempts changed the owner's payment attempt.");
+  assert(JSON.stringify(await ownerSnapshot()) === JSON.stringify(beforeForeignRequests),
+    "Cross-Site requests changed the owner's Event, Order, Attempt, refunds, or fees.");
   async function forcePaidIssuanceFailure(targetOrderId, targetAttemptId, targetCheckoutReference, label) {
     const functionName = `hpos.test_issue36_reject_job_${randomUUID().replaceAll("-", "")}`;
     const triggerName = `issue36_reject_job_${randomUUID().replaceAll("-", "")}`;

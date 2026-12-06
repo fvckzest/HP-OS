@@ -401,6 +401,14 @@ async function verifyPrivateRequestLifecycle(site, otherSite) {
   const corrected = await submitRequest(site, earlyEvent.event_id, "Needs Correction", "correction@example.test");
   assert(corrected.status === 201, "The pending correction fixture could not be submitted.");
   const pending = await findRequest(site, earlyEvent.event_id, (row) => row.email === "correction@example.test");
+  assertError(await api(otherSite, `/v1/admin/access-requests/${pending.request_id}`), 404, "not_found",
+    "A different Site could read an Access Request.");
+  assertError(await api(otherSite, `/v1/admin/access-requests/${pending.request_id}`, {
+    method: "PATCH", idempotencyKey: randomUUID(),
+    body: { actor: actor("test:foreign-correction"), expected_version: pending.version, name: "Foreign Change" },
+  }), 404, "not_found", "A different Site could change an Access Request.");
+  assertError(await decide(otherSite, pending, "approve"), 404, "not_found",
+    "A different Site could approve an Access Request.");
   const edit = await api(site, `/v1/admin/access-requests/${pending.request_id}`, {
     method: "PATCH", idempotencyKey: randomUUID(),
     body: { actor: actor("test:private-correction"), expected_version: pending.version, name: "Corrected Attendee", email: "corrected@example.test" },

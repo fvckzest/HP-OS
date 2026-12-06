@@ -3,10 +3,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 import { apiFailure, apiSuccess, withRequestCorrelation } from "../src/server/api-response.ts";
 import { apiFailureContract, classifyApiFailure, emitServerDiagnostic, operationForV1, safeDatabaseErrorCode } from "../src/server/api-diagnostics.ts";
 
 const requestId = "1f8d1f5d-b7a4-4aa5-b0e3-8bb7a5e3d9e2";
+const syntheticTokens = [];
 
 const success = await withRequestCorrelation(apiSuccess({ ok: true }), requestId);
 assert.equal(success.headers.get("x-request-id"), requestId);
@@ -34,6 +36,7 @@ assert.deepEqual(apiFailureContract("temporary_dependency", 30), {
   retryAfter: 30,
 });
 assert.equal(operationForV1("GET", ["public", "orders", "a-very-long-secret-token-value-that-must-not-be-logged"]), "GET /v1/public/orders/:token");
+assert.equal(operationForV1("GET", ["public", "tickets", "short-secret"]), "GET /v1/public/tickets/:token");
 
 const output = [];
 const originalConsoleError = console.error;
@@ -108,6 +111,11 @@ async function withNextServer(databaseUrl, callback) {
       once(child, "exit"),
       new Promise((resolve) => setTimeout(resolve, 2_000)),
     ]);
+    const logFile = await readFile(new URL("../.next/dev/logs/next-development.log", import.meta.url), "utf8").catch((error) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    for (const token of syntheticTokens) assert(!logFile.includes(token), "A synthetic token appeared in the Next.js development log file");
   }
 }
 
@@ -146,6 +154,19 @@ await withNextServer(transientDatabaseUrl, async (baseUrl, getOutput) => {
   assert.match(getOutput(), /"operation":"GET \/v1\/admin\/payment-configuration"/);
   assert.match(getOutput(), /"failure_category":"temporary_dependency"/);
   assert(!getOutput().includes(secretKey));
+
+  for (const resource of ["orders", "tickets", "access-requests"]) {
+    const token = `synthetic-${resource}-${randomBytes(24).toString("base64url")}`;
+    syntheticTokens.push(token);
+    const result = await fetchJson(baseUrl, `/v1/public/${resource}/${token}?secret=${token}`, {
+      headers: { authorization: `Bearer ${secretKey}` },
+    });
+    const id = assertCorrelated(result);
+    assert.equal(result.response.status, 503);
+    assert.match(getOutput(), new RegExp(`"request_id":"${id}"`));
+    assert.match(getOutput(), new RegExp(`"operation":"GET /v1/public/${resource}/:token"`));
+    assert(!getOutput().includes(token), `Synthetic ${resource} token appeared in server output`);
+  }
 
   const scheduledFailure = await fetchJson(baseUrl, "/api/cron/process");
   const scheduledRequestId = assertCorrelated(scheduledFailure);
