@@ -59,6 +59,7 @@ Tool configuration, dependency files, `README.md`, and `AGENTS.md` remain at the
 | Dated source evidence | [Research](docs/research/) |
 | Local recovery and private-access evidence boundary | [Recovery evidence](docs/research/local-recovery-evidence.md) |
 | Planned API and workflow test coverage | [API workflow testing coverage research](docs/research/local-api-workflow-testing-coverage.md) |
+| Initial LMNL legacy data and dependency inventory | [LMNL data inventory](docs/research/lmnl-data-inventory.md) |
 
 Repository documents state settled guidance. GitHub issues hold open questions and current work; resolution comments preserve the full decision discussion. Research records evidence and does not establish HP-OS behavior by itself.
 
