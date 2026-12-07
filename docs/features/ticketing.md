@@ -4,7 +4,7 @@ Issue #43 implements Site-scoped Order and Ticket lists, one-snapshot Event tota
 
 ## Purpose and ownership
 
-HP-OS owns each Site's Buyers, Orders, Reservations, Tickets, Admissions, and sales totals. LMNL is the first Site. The first-release jobs were selected in [ticket #6](https://github.com/fvckzest/HP-OS/issues/6); the journey rules below were settled in [ticket #8](https://github.com/fvckzest/HP-OS/issues/8). See [ownership](../ownership.md) and the [domain glossary](../../CONTEXT.md).
+HP-OS owns each Site's Buyers, Orders, Reservations, Tickets, Admissions, and sales totals. LMNL is the first Site. The first-release jobs were selected in [ticket #6](https://github.com/fvckzest/HP-OS/issues/6); the journey rules below were settled in [ticket #8](https://github.com/fvckzest/HP-OS/issues/8). See [ownership](../ownership.md) and the [domain glossary](https://app.notion.com/p/42d13b64432b810e9151dd4fc169c22c).
 
 ## Private Access Requests
 

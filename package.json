@@ -24,6 +24,7 @@
     "verify:private-access": "node scripts/verify-private-access.mjs",
     "verify:historical-connections": "node scripts/verify-historical-connections.mjs",
     "verify:fees": "node scripts/verify-fee-reporting.mjs",
+    "check:platform-sandboxes": "node scripts/check-platform-sandboxes.mjs",
     "verify:group-wallet": "node scripts/verify-group-wallet.mjs",
     "verify:diagnostics": "node --experimental-strip-types scripts/verify-diagnostics.mjs",
     "verify:http-request": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/verify-http-request.mjs"
@@ -39,6 +40,7 @@
     "@types/pg": "8.23.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "stripe": "23.2.0",
     "supabase": "2.113.0",
     "typescript": "^5.9.0"
   }

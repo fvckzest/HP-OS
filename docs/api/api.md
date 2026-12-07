@@ -316,7 +316,7 @@ Rejected attempts create no Admission. Rejection precedence is Site-safe `not_fo
 | `GET /v1/admin/events/{event_id}/tickets` | List Tickets with their associated buyer and Admission status. |
 | `GET /v1/admin/events/{event_id}/totals` | Retrieve sales amounts and Ticket counts. |
 
-Totals include gross paid sales, refunds, net sales, and separate counts for issued, currently valid, and admitted Tickets under the [ticketing totals rules](../features/ticketing.md#refunds-and-event-totals). Order and Ticket lists use the agreed pagination rules. Public checkout does not require individual attendee details; private Tickets retain the intended attendee association from their approved Access Requests under the [domain glossary](../../CONTEXT.md#relationships). These endpoints were settled in [ticket #10](https://github.com/fvckzest/HP-OS/issues/10).
+Totals include gross paid sales, refunds, net sales, and separate counts for issued, currently valid, and admitted Tickets under the [ticketing totals rules](../features/ticketing.md#refunds-and-event-totals). Order and Ticket lists use the agreed pagination rules. Public checkout does not require individual attendee details; private Tickets retain the intended attendee association from their approved Access Requests under the [domain glossary](https://app.notion.com/p/42d13b64432b810e9151dd4fc169c22c). These endpoints were settled in [ticket #10](https://github.com/fvckzest/HP-OS/issues/10).
 
 ### Admin Ticket object
 
