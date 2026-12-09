@@ -65,7 +65,7 @@ async function readBuyerOrder(site: AuthenticatedSite, token: string): Promise<R
     const event = publicEventData(order);
     const ticketsResult = order.issuance_status === "issued"
       ? await client.query<TicketRow>(
-        `select ticket.id as ticket_id, ticket.ticket_token, ticket.ordinal, ticket.issued_at,
+        `select ticket.id as ticket_id, ticket.ticket_number::text as ticket_number, ticket.ticket_token, ticket.ordinal, ticket.issued_at,
                 ticket.qr_payload, ticket.attendee_name, ticket.approved_attendee_email, ticket.version,
                 admission.id as admission_id, admission.admitted_at
          from hpos.tickets ticket
@@ -127,7 +127,7 @@ export async function handleBuyerTicketGet(site: AuthenticatedSite, path: string
   const token = path[2];
   if (!TOKEN_PATTERN.test(token)) return apiFailure(404, "not_found", "The Ticket is not available to this Site.");
   const result = await getBusinessPool().query<TicketRow & EventRow & { site_id: string; refund_status: string }>(
-    `select ticket.id as ticket_id, event_row.id, ticket.site_id, ticket.ticket_token, ticket.ordinal, ticket.issued_at,
+    `select ticket.id as ticket_id, ticket.ticket_number::text as ticket_number, event_row.id, ticket.site_id, ticket.ticket_token, ticket.ordinal, ticket.issued_at,
             ticket.qr_payload, ticket.attendee_name, ticket.approved_attendee_email, ticket.version,
             admission.id as admission_id, admission.admitted_at,
             order_row.refund_status, event_row.is_canceled,

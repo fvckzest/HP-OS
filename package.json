@@ -26,6 +26,7 @@
     "verify:fees": "node scripts/verify-fee-reporting.mjs",
     "check:platform-sandboxes": "node scripts/check-platform-sandboxes.mjs",
     "verify:group-wallet": "node scripts/verify-group-wallet.mjs",
+    "verify:ticket-numbers": "node scripts/verify-ticket-numbers.mjs",
     "verify:diagnostics": "node --experimental-strip-types scripts/verify-diagnostics.mjs",
     "verify:http-request": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/verify-http-request.mjs"
   },

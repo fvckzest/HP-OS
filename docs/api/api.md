@@ -263,11 +263,13 @@ The individual Ticket page and buyer Order response use the same public Ticket o
 
 | Group | Fields |
 | --- | --- |
-| Identity | `ticket_id`, `ticket_token`, `ordinal`, `issued_at` |
+| Identity | `ticket_id`, `ticket_number`, `ticket_token`, `ordinal`, `issued_at` |
 | Presentation | Current `event`, `qr_payload`, `attendee_name` |
 | Admission | `admission_status`, `admitted_at`, `can_admit`, `admission_blockers` |
 
 `ordinal` is the Ticket's stable number within its Order, starting at one; Order responses list Tickets by ordinal. Private Tickets show the approved attendee's name; public Tickets use `attendee_name: null`. The object excludes attendee email, purchaser details, provider references, and other Tickets. These fields were settled in [ticket #10](https://github.com/fvckzest/HP-OS/issues/10).
+
+`ticket_number` is a positive decimal string. HP-OS assigns it from one database sequence across all Sites. It is permanent, can contain gaps, and is not a count or proof of exact issuance order. Numbers can reveal approximate platform-wide activity when compared. They do not grant access: buyer reads still require the Site key and the matching buyer token. Separate database environments have separate sequences. Database recovery must preserve all issued Tickets and the sequence high-water mark; an older backup alone cannot prove that later issued numbers will not be reused.
 
 ### Ticket admission fields
 

@@ -56,6 +56,7 @@ export interface IssuanceRow extends EventRow {
 
 export interface TicketRow extends QueryResultRow {
   ticket_id: string;
+  ticket_number: string;
   ticket_token: string;
   ordinal: number;
   issued_at: Date;
@@ -160,6 +161,7 @@ export function publicTicketData(ticket: TicketRow, event: Record<string, unknow
   if (Number.isFinite(endsAt) && now > endsAt) blockers.push("check_in_closed");
   return {
     ticket_id: ticket.ticket_id,
+    ticket_number: ticket.ticket_number,
     ticket_token: ticket.ticket_token,
     ordinal: ticket.ordinal,
     issued_at: ticket.issued_at.toISOString(),

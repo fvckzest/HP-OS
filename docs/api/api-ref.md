@@ -509,6 +509,7 @@ Mapping writes are guarded by the Event `expected_version`, increment its versio
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `ticket_id` | string | Ticket ID. |
+| `ticket_number` | string; public | Permanent global sequence identifier in decimal form. It can have gaps and is not a count. |
 | `ticket_token` | string; public | Individual page-access token. |
 | `ordinal` | integer | Stable Ticket number within Order, starting at 1. |
 | `issued_at` | timestamp | Issuance time. |

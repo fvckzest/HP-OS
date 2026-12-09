@@ -446,10 +446,14 @@ async function verifyGroupOrder(site, otherSite) {
   assert(recoveredRuns.every((response) => response.status === 200), "Overlapping local recovery runs did not complete successfully.");
   const buyer = await api(site, `/v1/public/orders/${group.order.order_token}`);
   const tickets = buyer.data.data.tickets;
+  const foreignOrder = await api(otherSite, `/v1/public/orders/${group.order.order_token}`);
+  assert(foreignOrder.status === 404, "A buyer Order crossed the Site boundary.");
   assert(buyer.status === 200 && buyer.data.data.payment_status === "paid" && buyer.data.data.issuance_status === "issued"
     && tickets.length === 8 && tickets.every((ticket, index) => ticket.ordinal === index + 1),
   "A paid group Order did not issue its complete ordered Ticket set.");
   assert(new Set(tickets.map((ticket) => ticket.ticket_id)).size === 8
+    && new Set(tickets.map((ticket) => ticket.ticket_number)).size === 8
+    && tickets.every((ticket) => /^[1-9][0-9]*$/.test(ticket.ticket_number))
     && new Set(tickets.map((ticket) => ticket.ticket_token)).size === 8
     && new Set(tickets.map((ticket) => ticket.qr_payload)).size === 8
     && tickets.every((ticket) => ticket.ticket_token !== group.order.order_token && !ticket.qr_payload.includes("@")),
@@ -462,6 +466,12 @@ async function verifyGroupOrder(site, otherSite) {
      from hpos.orders where id = $1`, [group.order.order_id],
   );
   assert(duplicateState.rows[0]?.tickets === 8 && duplicateState.rows[0]?.jobs === 1, "Duplicate payment reports created partial or duplicate fulfillment state.");
+  const replay = await api(site, `/v1/admin/payment-attempts/${payment.attempt.attempt_id}/payment-reports`, { method: "POST", idempotencyKey: paid.idempotencyKey, body: paid.body });
+  const afterReplay = await api(site, `/v1/public/orders/${group.order.order_token}`);
+  assert((replay.status === 200 || replay.status === 201) && afterReplay.status === 200
+    && afterReplay.data.data.tickets.length === tickets.length
+    && afterReplay.data.data.tickets.every((ticket, index) => ticket.ticket_id === tickets[index].ticket_id && ticket.ticket_number === tickets[index].ticket_number),
+  `A payment-report retry changed the issued Ticket numbers (replay status ${replay.status}, read status ${afterReplay.status}).`);
 
   const initialTicketJobs = await api(site, `/v1/admin/notification-jobs?order_id=${group.order.order_id}&kind=tickets_ready&limit=100`);
   const initialTicketJobRows = listData(initialTicketJobs).filter((job) => job.kind === "tickets_ready");
@@ -489,7 +499,10 @@ async function verifyGroupOrder(site, otherSite) {
     await assertWalletJobState(site, ticket.ticket_id, initialJobs.length, publicWallet.data.data.data_version, "Initial issuance");
     walletJobCounts.set(ticket.ticket_id, initialJobs.length);
     const page = await api(site, `/v1/public/tickets/${ticket.ticket_token}`);
-    assert(page.status === 200 && page.data.data.ticket_id === ticket.ticket_id && page.data.data.ordinal === ticket.ordinal, "A group Ticket page was not independently readable.");
+    assert(page.status === 200 && page.data.data.ticket_id === ticket.ticket_id && page.data.data.ordinal === ticket.ordinal
+      && page.data.data.ticket_number === ticket.ticket_number, "A group Ticket page did not retain its Order's Ticket identity and number.");
+    const foreignTicket = await api(otherSite, `/v1/public/tickets/${ticket.ticket_token}`);
+    assert(foreignTicket.status === 404, "A Ticket number or record crossed the Site boundary.");
   }
 
   for (const ticket of tickets) {
@@ -640,7 +653,7 @@ async function verifyGroupOrder(site, otherSite) {
   const correctedOrder = await api(site, `/v1/public/orders/${replacementJob.payload.order.order_token}`);
   assert(correctedOrder.status === 200 && correctedOrder.data.data.tickets.length === tickets.length, "The corrected Order did not expose the complete Ticket set.");
   const correctedTickets = correctedOrder.data.data.tickets;
-  assert(correctedTickets.every((ticket, index) => ticket.ticket_id === tickets[index].ticket_id), "Email correction changed Ticket identities.");
+  assert(correctedTickets.every((ticket, index) => ticket.ticket_id === tickets[index].ticket_id && ticket.ticket_number === tickets[index].ticket_number), "Email correction changed Ticket identities or numbers.");
   for (const ticket of tickets) {
     const wallet = await api(site, `/v1/admin/tickets/${ticket.ticket_id}/apple-wallet-data`);
     const correctedTicket = correctedTickets.find((candidate) => candidate.ticket_id === ticket.ticket_id);
@@ -875,6 +888,21 @@ async function cleanup() {
   if (errors.length > 0) throw new AggregateError(errors, "Issue #125 cleanup failed.");
 }
 
+async function verifyConcurrentTicketNumbers(sites) {
+  const fixtures = await Promise.all(sites.map(async (site) => {
+    const event = await createPublishedEvent(site, { title: `Global number ${randomUUID()}` });
+    const result = await createOrder(site, event, 2, `number-${randomUUID()}@example.invalid`);
+    assert(result.order?.status === 201, "Could not create an Order for concurrent issuance.");
+    return { site, order: result.order.data.data, payment: await createPaymentAttempt(site, result.order) };
+  }));
+  await Promise.all(fixtures.map(({ site, order, payment }) => reportPaid(site, order, payment)));
+  const reads = await Promise.all(fixtures.map(({ site, order }) => api(site, `/v1/public/orders/${order.order_token}`)));
+  assert(reads.every((read) => read.status === 200 && read.data.data.tickets.length === 2), "Concurrent issuance did not complete both Orders.");
+  const numbers = reads.flatMap((read) => read.data.data.tickets.map((ticket) => ticket.ticket_number));
+  assert(numbers.every((number) => /^[1-9][0-9]*$/.test(number)) && new Set(numbers).size === 4,
+    "Concurrent issuance across Sites did not produce unique global Ticket numbers.");
+}
+
 async function main() {
   assert(Number.isInteger(port) && port >= 3000 && port <= 3999, "HPOS_VERIFY_GROUP_WALLET_PORT must be from 3000 to 3999.");
   assert(databaseUrl === "postgresql://postgres:postgres@127.0.0.1:54322/postgres", "Group and Wallet verification requires the dedicated local test database.");
@@ -885,6 +913,7 @@ async function main() {
     await waitForReady(app);
     const site = createSiteFixture("Issue #125 primary verification Site");
     const otherSite = createSiteFixture("Issue #125 isolation verification Site");
+    await verifyConcurrentTicketNumbers([site, otherSite]);
     await verifyGroupOrder(site, otherSite);
     await verifyCancellation(site);
     await verifyCapacityRace(site);
