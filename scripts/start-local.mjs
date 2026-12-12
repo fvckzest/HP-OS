@@ -1,3 +1,4 @@
+import { network, prepareNetwork, startOnLoopback, verifyNetwork } from "./local-network.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -50,7 +51,12 @@ const localEnv = {
 
 try {
   console.log("Starting the private local PostgreSQL service and applying pending HP-OS migrations…");
-  await run("pnpm", ["exec", "supabase", "start"], localEnv);
+  prepareNetwork();
+  verifyNetwork(false);
+  await startOnLoopback((host) => run("pnpm", ["exec", "supabase", "start", "--network-id", network], {
+    ...localEnv, DOCKER_HOST: host,
+  }));
+  verifyNetwork();
   await run("pnpm", ["exec", "supabase", "migration", "up", "--local"], localEnv);
   await run("node", ["scripts/check-local-database.mjs"], localEnv);
 } catch (error) {

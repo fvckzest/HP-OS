@@ -12,12 +12,35 @@ import {
   validTimestamp,
 } from "./notification-contract";
 
+// Adapt existing multiline records to the single-line email contract.
+// Never change the stored Event, buyer identity, or access tokens.
+function emailText(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
+function emailEvent<T extends EventNotificationBatch["event"]>(event: T): T {
+  return {
+    ...event,
+    title: emailText(event.title),
+    venue: {
+      name: emailText(event.venue.name),
+      address: event.venue.address ? emailText(event.venue.address) || null : null,
+    },
+  };
+}
+
 /**
  * Insert a durable notification job using the caller's transaction. Producers
  * must call this before committing the business change that requires delivery.
  */
 export async function enqueueNotificationJob(client: PoolClient, input: NewNotificationJob): Promise<string> {
   if (!isUuid(input.siteId) || !NOTIFICATION_KINDS.includes(input.kind)) throw new Error("Notification producer supplied an invalid Site ID or notification kind.");
+  if ("event" in input.payload) {
+    const payload = { ...input.payload };
+    payload.event = emailEvent(payload.event);
+    if ("buyer_name" in payload) payload.buyer_name = emailText(payload.buyer_name) || "Buyer";
+    input = { ...input, payload };
+  }
   if (!expectedRecordIds(input.kind, input)) throw new Error("Notification producer supplied record references that do not match the job kind.");
   if (!validateNotificationPayload(input.kind, input.payload)) throw new Error("Notification producer supplied a payload that does not match the documented job kind.");
   const computedAccessTokenHash = input.kind === "access_approved"
@@ -26,7 +49,9 @@ export async function enqueueNotificationJob(client: PoolClient, input: NewNotif
   if (input.kind !== "access_approved" && input.accessRequestTokenHash != null) throw new Error("Only access approval jobs may carry an approval token digest.");
   if (computedAccessTokenHash !== null && input.accessRequestTokenHash != null && computedAccessTokenHash !== input.accessRequestTokenHash) throw new Error("Notification producer supplied an approval token digest that does not match its payload.");
   if (input.availableAt && !Number.isFinite(input.availableAt.getTime())) throw new Error("Notification producer supplied an invalid availability time.");
-  if (Buffer.byteLength(JSON.stringify(input.payload), "utf8") > MAX_JSON_BODY_BYTES) throw new Error("Notification producer supplied a payload larger than 64 KiB.");
+  // Recovery links are generated internally, one per matching Order. Keep
+  // them in one email without changing the HTTP request size limit.
+  if (input.kind !== "order_recovery" && Buffer.byteLength(JSON.stringify(input.payload), "utf8") > MAX_JSON_BODY_BYTES) throw new Error("Notification producer supplied a payload larger than 64 KiB.");
   const result = await client.query<{ id: string }>(
     `insert into hpos.notification_jobs (
        site_id, kind, event_id, order_id, access_request_id, access_request_token_hash, ticket_id,
@@ -52,6 +77,8 @@ export async function enqueueEventNotificationJobs(client: PoolClient, input: Ev
   if (input.event.event_id !== input.eventId) {
     throw new Error("Event notification batch supplied mismatched Event details.");
   }
+  input = { ...input };
+  input.event = emailEvent(input.event);
   if (input.kind === "event_changed") {
     if (!validateEventDetails(input.event, true)) throw new Error("Event notification batch supplied invalid Event details.");
   } else {

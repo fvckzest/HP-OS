@@ -564,8 +564,20 @@ async function createPaymentReport(
      order by observed_at desc, created_at desc, id desc limit 1`,
     [site.siteId, attempt.id],
   );
+  // The Order lock serializes replacement creation with this decision. A
+  // closed attempt can still receive observations after a new checkout opens.
+  const replacement = input.outcome !== "paid" && attempt.status === "closed"
+    ? await client.query(
+      `select 1 from hpos.payment_attempts
+       where site_id = $1 and order_id = $2 and id <> $3
+         and status in ('creating', 'open', 'requires_verification')
+       limit 1`,
+      [site.siteId, attempt.order_id, attempt.id],
+    )
+    : null;
   const staleNonPaid = input.outcome !== "paid" && (
-    attempt.payment_status === "paid"
+    replacement?.rowCount === 1
+    || attempt.payment_status === "paid"
     || (latest.rows[0] && latest.rows[0].observed_at.getTime() > Date.parse(input.observed_at))
   );
   if (staleNonPaid) {

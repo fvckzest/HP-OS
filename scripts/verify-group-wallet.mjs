@@ -177,6 +177,7 @@ async function createPublishedEvent(site, {
   title,
   visibility = "public",
   capacity = 16,
+  address = null,
   price = 2500,
   tax = 300,
   buyerFees = [{ code: "service", label: "Buyer service fee", amount: 125, currency: "USD" }],
@@ -195,7 +196,7 @@ async function createPublishedEvent(site, {
       expected_version: draft.data.data.version,
       title: title ?? `Issue #125 ${randomUUID().slice(0, 8)}`,
       description: "Synthetic HTTP/PostgreSQL regression Event.",
-      venue: { name: "Issue #125 local venue", address: null },
+      venue: { name: "Issue #125 local venue", address },
       starts_at: startsAt,
       ends_at: endsAt,
       time_zone: "UTC",
@@ -219,14 +220,14 @@ async function createPublishedEvent(site, {
   return published.data.data;
 }
 
-async function createOrder(site, event, quantity, email) {
+async function createOrder(site, event, quantity, email, name = "Issue #125 Group Buyer") {
   const quote = await api(site, `/v1/public/events/${event.event_id}/quotes`, {
     method: "POST", idempotencyKey: randomUUID(), body: { quantity },
   });
   return { quote, order: quote.status === 201 ? await api(site, "/v1/public/orders", {
     method: "POST", idempotencyKey: randomUUID(), body: {
       quote_id: quote.data.data.quote_id,
-      buyer: { name: "Issue #125 Group Buyer", email },
+      buyer: { name, email },
     },
   }) : null };
 }
@@ -903,6 +904,79 @@ async function verifyConcurrentTicketNumbers(sites) {
     "Concurrent issuance across Sites did not produce unique global Ticket numbers.");
 }
 
+async function verifyReplacementHold(site) {
+  const event = await createPublishedEvent(site, { capacity: 1 });
+  const { order } = await createOrder(site, event, 1, "replacement@example.invalid");
+  const old = await createPaymentAttempt(site, order);
+  const post = (route, body) => api(site, `/v1/admin/payment-attempts/${old.attempt.attempt_id}/${route}`, {
+    method: "POST", idempotencyKey: randomUUID(), body: {
+      connection_id: site.connectionId, source_reference: randomUUID(),
+      provider_checkout_reference: old.checkoutReference, observed_at: new Date().toISOString(), ...body,
+    },
+  });
+  const closed = await post("closure-reports", { actor: system, provider_checkout_closed: true, payment_outcome: "canceled" });
+  assert(closed.status === 200, "Original checkout did not close.");
+  const replacement = await createPaymentAttempt(site, order);
+  for (const expired of [false, true]) {
+    if (expired) {
+      await pool.query("update hpos.orders set checkout_expires_at = clock_timestamp() - interval '1 second' where id=$1", [order.data.data.order_id]);
+      await pool.query("update hpos.reservations set expires_at = clock_timestamp() - interval '1 second' where order_id=$1", [order.data.data.order_id]);
+    }
+    const delayed = await post("payment-reports", {
+      provider_payment_reference: null, outcome: "canceled", payment_started_at: null, provider_can_take_payment: false,
+    });
+    assert(delayed.status === 201 && delayed.data.data.applied === false, "Historical report changed the replacement.");
+    const state = await pool.query(`select o.checkout_status, r.status, r.awaiting_provider_verification
+      from hpos.orders o join hpos.reservations r on r.order_id=o.id where o.id=$1`, [order.data.data.order_id]);
+    const row = state.rows[0];
+    assert(row.checkout_status === "awaiting_payment_result" && row.status === "held" && row.awaiting_provider_verification,
+      "The active replacement lost its hold.");
+  }
+  const next = await createOrder(site, event, 1, "second@example.invalid");
+  assert(next.quote.status === 409 && next.quote.data.error.code === "sold_out", "A second buyer could reserve the last place.");
+  await reportPaid(site, order, replacement);
+  const result = await api(site, `/v1/public/orders/${order.data.data.order_token}`);
+  assert(result.data.data.tickets.length === 1, "The replacement did not issue exactly one Ticket.");
+}
+
+async function verifyNotificationText(site) {
+  for (const address of ["", "Suite 4\nMain Street"]) {
+    const event = await createPublishedEvent(site, { address });
+    const { order } = await createOrder(site, event, 1, "text@example.invalid");
+    const invalid = await createOrder(site, event, 1, "invalid@example.invalid", "Two\nLines");
+    assert(invalid.order.status === 422, "Checkout accepted an unsupported buyer name.");
+    // Simulate a previously accepted Order and Event.
+    await pool.query("update hpos.orders set buyer_name=$2 where id=$1", [order.data.data.order_id, "Two\nLines"]);
+    await pool.query("update hpos.events set venue_address=$2 where id=$1", [event.event_id, address]);
+    await reportPaid(site, order, await createPaymentAttempt(site, order));
+    const result = await api(site, `/v1/public/orders/${order.data.data.order_token}`);
+    assert(result.data.data.tickets.length === 1, "Legacy text blocked issuance.");
+    const canceled = await api(site, `/v1/admin/events/${event.event_id}/actions/cancel`, {
+      method: "POST", idempotencyKey: randomUUID(), body: { actor: human, expected_version: event.version },
+    });
+    assert(canceled.status === 200, "Legacy address blocked cancellation.");
+  }
+}
+
+async function verifyLargeRecovery(site) {
+  const event = await createPublishedEvent(site, { capacity: 400 });
+  const email = "history@example.invalid";
+  for (let batch = 0; batch < 40; batch++) {
+    const results = await Promise.all(Array.from({ length: 10 }, () => createOrder(site, event, 1, email)));
+    assert(results.every(result => result.order?.status === 201), "History setup failed.");
+  }
+  for (let i = 0; i < 2; i++) {
+    const response = await api(site, "/v1/public/order-recovery", { method: "POST", idempotencyKey: randomUUID(), body: { email } });
+    assert(response.status === 202 && response.data.data.accepted, "Recovery acknowledgement changed.");
+  }
+  const jobs = await pool.query("select payload from hpos.notification_jobs where site_id=$1 and kind='order_recovery'", [site.siteId]);
+  assert(jobs.rowCount === 1 && jobs.rows[0].payload.orders.length === 400, "Recovery omitted links or duplicated the job.");
+  const links = jobs.rows[0].payload.orders;
+  assert(new Set(links.map(link => link.order_id)).size === 400, "Recovery duplicated Orders.");
+  const last = await api(site, `/v1/public/orders/${links[399].order_token}`);
+  assert(last.data.data.order_id === links[399].order_id, "Recovery token did not resolve to the correct Order.");
+}
+
 async function main() {
   assert(Number.isInteger(port) && port >= 3000 && port <= 3999, "HPOS_VERIFY_GROUP_WALLET_PORT must be from 3000 to 3999.");
   assert(databaseUrl === "postgresql://postgres:postgres@127.0.0.1:54322/postgres", "Group and Wallet verification requires the dedicated local test database.");
@@ -919,6 +993,10 @@ async function main() {
     await verifyCapacityRace(site);
     await verifyPrivateCheckout(site);
     await verifyClockOnlySales(site);
+    const auditSite = createSiteFixture("Ticketing regression Site");
+    await verifyReplacementHold(auditSite);
+    await verifyNotificationText(auditSite);
+    await verifyLargeRecovery(auditSite);
   } catch (error) {
     runError = error;
   }

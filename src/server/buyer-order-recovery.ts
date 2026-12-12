@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { apiFailure } from "./api-response";
 import { withApiIdempotency } from "./api-idempotency";
@@ -79,32 +79,27 @@ async function queueRecoveryEmail(
     return { status: 202, data: { accepted: true } };
   }
 
-  const orderLinks: Array<{
-    order_id: string;
-    order_reference: string;
-    order_token: string;
-    expires_at: string;
-  }> = [];
-  for (const order of orders.rows) {
-    const token = randomBytes(32).toString("base64url");
-    const expiry = await client.query<{ expires_at: Date }>(
-      `insert into hpos.order_recovery_tokens (id, site_id, order_id, token_hash, expires_at)
-       values ($1, $2, $3, $4, clock_timestamp() + interval '30 minutes')
-       returning expires_at`,
-      [randomUUID(), site.siteId, order.id, tokenHash(token)],
-    );
-    orderLinks.push({
-      order_id: order.id,
-      order_reference: order.order_reference,
-      order_token: token,
-      expires_at: expiry.rows[0].expires_at.toISOString(),
-    });
-  }
+  const orderLinks = orders.rows.map((order) => ({
+    order_id: order.id,
+    order_reference: order.order_reference,
+    order_token: randomBytes(32).toString("base64url"),
+  }));
+  // Insert all token digests in one statement with a common expiry.
+  const expiry = await client.query<{ expires_at: Date }>(
+    `with inserted as (
+       insert into hpos.order_recovery_tokens (id, site_id, order_id, token_hash, expires_at)
+       select gen_random_uuid(), $1, links.order_id, links.digest, statement_timestamp() + interval '30 minutes'
+       from unnest($2::uuid[], $3::text[]) as links(order_id, digest)
+       returning expires_at
+     ) select expires_at from inserted limit 1`,
+    [site.siteId, orderLinks.map(link => link.order_id), orderLinks.map(link => tokenHash(link.order_token))],
+  );
+  const expires_at = expiry.rows[0].expires_at.toISOString();
 
   await enqueueNotificationJob(client, {
     siteId: site.siteId,
     kind: "order_recovery",
-    payload: { recipient_email: orders.rows[0].delivery_email, orders: orderLinks },
+    payload: { recipient_email: orders.rows[0].delivery_email, orders: orderLinks.map(link => ({ ...link, expires_at })) },
   });
   return { status: 202, data: { accepted: true } };
 }

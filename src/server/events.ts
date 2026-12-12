@@ -234,7 +234,7 @@ function parseEventInput(value: Record<string, unknown>): EventInput | Response 
     if (Object.hasOwn(value.venue, "address")) {
       const address = parseOptionalString(value.venue.address, "venue.address", 1000, true);
       if (address instanceof Response) return address;
-      input.venue.address = address;
+      input.venue.address = address || null;
     }
   }
   for (const field of ["starts_at", "ends_at", "check_in_opens_at"] as const) {

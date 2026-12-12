@@ -7,6 +7,10 @@ import pg from "pg";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const databaseUrl = process.env.HPOS_DATABASE_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+// Reject other targets before the pool or its cleanup handlers exist.
+if (databaseUrl !== "postgresql://postgres:postgres@127.0.0.1:54322/postgres") {
+  throw new Error("The Event benchmark requires the dedicated local database.");
+}
 const port = Number(process.env.HPOS_BENCHMARK_PORT ?? 3287);
 const origin = `http://127.0.0.1:${port}`;
 const paidOrderCount = 1_000;

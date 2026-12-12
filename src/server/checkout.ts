@@ -8,6 +8,7 @@ import { salesStatus } from "./event-projection";
 import type { EventSalesState } from "./event-projection";
 import type { AuthenticatedSite } from "./site-auth";
 import { hasOnlyKeys, isObject as object, isUuid, readJsonObject } from "./http-request";
+import { validText } from "./notification-contract";
 
 const MAX_PUBLIC_QUANTITY = 8;
 const MAX_AMOUNT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -322,8 +323,8 @@ function parseQuoteRequest(body: Record<string, unknown>): { quantity: number; a
 
 function parseBuyer(value: unknown): { name: string; email: string; normalizedEmail: string } | Response {
   if (!object(value) || !hasOnlyKeys(value, ["name", "email"])) return fieldError("buyer", "invalid_object", "Provide buyer.name and buyer.email.");
-  if (typeof value.name !== "string" || value.name.trim().length < 1 || value.name.trim().length > 200) {
-    return fieldError("buyer.name", "invalid_name", "Provide the Buyer's real name using 1 to 200 characters.");
+  if (typeof value.name !== "string" || !validText(value.name.trim(), 200)) {
+    return fieldError("buyer.name", "invalid_name", "Provide the Buyer's name on one line using 1 to 200 printable characters.");
   }
   if (typeof value.email !== "string" || value.email.trim().length > 254
     || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email.trim())) {
