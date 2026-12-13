@@ -7,6 +7,14 @@
 - Do not perform visual review unless the user asks for it.
 - Explain substantial changes in small, clear steps for a novice coder. Use standardized technical English.
 
+## Verify every change
+
+1. Read [README.md](README.md). Run `git status -sb` and `git log -1 --oneline`. Confirm the target branch and protect existing edits. Check each affected repository separately.
+2. Open the affected guide in the LMNL Notion workspace. Check commands against the manifest and launcher. Trace behavior to the owning code and tests. Check intent against the deciding issue. Report conflicts and missing evidence. Do not guess.
+3. Update the smallest relevant section in the same change. Use concise ASD-STE100 Simplified Technical English. State the audience, responsible role, branch, revision, review date and scope. Link the source, decision and reason. Distinguish local edits, committed behavior, test results and deployment.
+4. Link to one guide per topic. Keep dated evidence and exceptions. Check incoming links before consolidation. Keep open work in GitHub issues. If access fails, report the page, exact pending edit and verification gap. Never include secrets.
+5. Run `node scripts/check-docs.mjs`, relevant permitted tests and `git diff --check`. Review the diff and new files. Report the guides changed, checks run and remaining limits. The script cannot check private pages or confirm behavior.
+
 ## HP-OS and LMNL development
 
 HP-OS is the active development target for the current ticketing work. Repository-wide, LMNL implementation and integration, hosted and external-provider/email/Wallet/device verification, and release/cutover proof are deferred until the user explicitly declares the cutover window. These deferred checks are not blockers to closing an HP-OS implementation issue once its HP-OS scope, local verification, and documentation are complete. Keep any prepared LMNL pull requests in Draft and unmerged. At the declared cutover window, after current LMNL Events are complete and public sales are closed, mark the changes ready for review, complete required review and acceptance, then merge them as part of the controlled switch. Merging does not open sales; follow the [release and cutover procedure](docs/release-and-cutover.md), agreed in [ticket #12](https://github.com/fvckzest/HP-OS/issues/12). This keeps live LMNL unchanged while its integration and release proof are deferred; see [issue #26](https://github.com/fvckzest/HP-OS/issues/26).

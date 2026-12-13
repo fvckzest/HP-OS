@@ -1,3 +1,4 @@
+import { parseBuyer } from "./checkout-buyer";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { apiFailure } from "./api-response";
@@ -8,7 +9,6 @@ import { salesStatus } from "./event-projection";
 import type { EventSalesState } from "./event-projection";
 import type { AuthenticatedSite } from "./site-auth";
 import { hasOnlyKeys, isObject as object, isUuid, readJsonObject } from "./http-request";
-import { validText } from "./notification-contract";
 
 const MAX_PUBLIC_QUANTITY = 8;
 const MAX_AMOUNT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -89,7 +89,7 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
   });
 }
 
-function operationError(status: number, code: string, message: string, details: Array<{ field: string; code: string; message: string }> = []): never {
+function operationError(status: number, code: string, message: string, details: Array<{ field: string; code: string; message: string; available_quantity?: number }> = []): never {
   throw new ApiOperationError(status, code, message, details);
 }
 
@@ -113,7 +113,7 @@ function feeAmount(subtotal: number, basisPoints: number): number {
 
 function insufficientCapacity(available: number): never {
   if (available <= 0) operationError(409, "sold_out", "No Tickets remain available for this Event.");
-  operationError(409, "insufficient_capacity", "The requested Ticket quantity exceeds the Event's current availability.");
+  operationError(409, "insufficient_capacity", "The requested Ticket quantity exceeds the Event's current availability.", [{ field: "quantity", code: "insufficient_capacity", message: "Choose a smaller Ticket quantity.", available_quantity: available }]);
 }
 
 function money(amount: number | string, currency: string) {
@@ -321,23 +321,10 @@ function parseQuoteRequest(body: Record<string, unknown>): { quantity: number; a
   return { quantity: Number(body.quantity), accessRequestToken: token };
 }
 
-function parseBuyer(value: unknown): { name: string; email: string; normalizedEmail: string } | Response {
-  if (!object(value) || !hasOnlyKeys(value, ["name", "email"])) return fieldError("buyer", "invalid_object", "Provide buyer.name and buyer.email.");
-  if (typeof value.name !== "string" || !validText(value.name.trim(), 200)) {
-    return fieldError("buyer.name", "invalid_name", "Provide the Buyer's name on one line using 1 to 200 printable characters.");
-  }
-  if (typeof value.email !== "string" || value.email.trim().length > 254
-    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email.trim())) {
-    return fieldError("buyer.email", "invalid_email", "Provide a valid email address using at most 254 characters.");
-  }
-  const email = value.email.trim();
-  return { name: value.name.trim(), email, normalizedEmail: email.toLowerCase() };
-}
-
-function parseOrderRequest(body: Record<string, unknown>): { quoteId: string; buyer: { name: string; email: string; normalizedEmail: string }; accessRequestToken: string | null } | Response {
-  if (!hasOnlyKeys(body, ["quote_id", "buyer", "access_request_token"])) return fieldError("body", "unknown_field", "An Order accepts quote_id, buyer, and an optional approval token.");
+function parseOrderRequest(body: Record<string, unknown>): { quoteId: string; buyer: { name: string; email: string; normalizedEmail: string } | null; accessRequestToken: string | null } | Response {
+  if (!hasOnlyKeys(body, ["quote_id", "buyer", "access_request_token"])) return fieldError("body", "unknown_field", "An Order accepts quote_id, optional buyer, and an optional approval token.");
   if (!isUuid(body.quote_id)) return fieldError("quote_id", "invalid_uuid", "Provide the quote_id returned by the quote operation.");
-  const buyer = parseBuyer(body.buyer);
+  const buyer = body.buyer === undefined ? null : parseBuyer(body.buyer);
   if (buyer instanceof Response) return buyer;
   const token = parseApprovalToken(body.access_request_token);
   if (token instanceof Response) return token;
@@ -348,7 +335,7 @@ async function createOrder(
   client: PoolClient,
   site: AuthenticatedSite,
   quoteId: string,
-  buyer: { name: string; email: string; normalizedEmail: string },
+  buyer: { name: string; email: string; normalizedEmail: string } | null,
   accessRequestToken: string | null,
 ): Promise<IdempotentResult> {
   const quoteEvent = await client.query<{ event_id: string }>(
@@ -451,7 +438,7 @@ async function createOrder(
     operationError(409, "quote_changed", "The checkout total or fee breakdown changed. Request a new quote and obtain the Buyer's confirmation.");
   }
 
-  const buyerRow = await client.query<{ id: string }>(
+  const buyerRow = buyer && await client.query<{ id: string }>(
     `insert into hpos.buyers (site_id, normalized_email, name)
      values ($1, $2, $3)
      on conflict (site_id, normalized_email)
@@ -478,9 +465,9 @@ async function createOrder(
      where quote_row.id = $6 and quote_row.site_id = $2
        and quote_row.expires_at > clock_timestamp()
      returning created_at, checkout_expires_at`,
-    [orderId, site.siteId, quote.event_id, row.ticket_offering_id, buyerRow.rows[0].id,
-      quote.id, orderReference, buyer.name, buyer.email,
-      JSON.stringify({ name: buyer.name, email: buyer.email }),
+    [orderId, site.siteId, quote.event_id, row.ticket_offering_id, buyerRow?.rows[0].id,
+      quote.id, orderReference, buyer?.name, buyer?.email,
+      buyer && JSON.stringify({ name: buyer.name, email: buyer.email }),
       JSON.stringify({
         quote_id: quote.id,
         quantity: quote.quantity,
@@ -521,8 +508,8 @@ async function createOrder(
       order_reference: orderReference,
       quantity: quote.quantity,
       created_at: insertedOrder.rows[0].created_at.toISOString(),
-      buyer_name: buyer.name,
-      delivery_email: buyer.email,
+      buyer_name: buyer?.name ?? null,
+      delivery_email: buyer?.email ?? null,
       pricing: {
         unit_price: money(quote.unit_price, quote.currency),
         subtotal: money(quote.subtotal, quote.currency),

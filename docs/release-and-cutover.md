@@ -1,5 +1,7 @@
 # LMNL release proof and cutover
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b812398eacf33b5bea41b). Check the revision before use.
+
 Settled guidance from [HP-OS ticket #12](https://github.com/fvckzest/HP-OS/issues/12). This document defines later release evidence; it does not claim that any release or cutover checks have passed. HP-OS implementation issues may be complete with local PostgreSQL evidence while the repository-wide LMNL and external-service proof below remains deferred.
 
 ## Scope and release rule

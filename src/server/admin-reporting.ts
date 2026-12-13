@@ -30,9 +30,9 @@ interface TicketRow extends QueryResultRow {
   created_at: Date;
   updated_at: Date;
   version: number;
-  buyer_id: string;
-  buyer_name: string;
-  delivery_email: string;
+  buyer_id: string | null;
+  buyer_name: string | null;
+  delivery_email: string | null;
   attendee_name: string | null;
   approved_attendee_email: string | null;
   refund_status: "none" | "partial" | "full";

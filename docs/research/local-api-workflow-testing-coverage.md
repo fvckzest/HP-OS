@@ -1,5 +1,7 @@
 # Local API and workflow testing coverage
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b81c49075fa26d3fbe49e). Check the revision before use.
+
 Research for [issue #57](https://github.com/fvckzest/HP-OS/issues/57), based on the repository at commit [`8a96e39666a80e82c1d7e16b99976e5e00c522c1`](https://github.com/fvckzest/HP-OS/tree/8a96e39666a80e82c1d7e16b99976e5e00c522c1) on 2026-09-28. The repository is still planning documentation; it contains no HP-OS application or test suite ([README](https://github.com/fvckzest/HP-OS/blob/8a96e39666a80e82c1d7e16b99976e5e00c522c1/README.md)). Implementation issues #23–#55 were read from GitHub on the same date; their links below identify the primary work definitions. All were open at that time.
 
 This note records observable coverage. It does not implement an endpoint, choose a provider, invent a pricing model, or settle any open contract detail. The API contract remains the source of exact fields, status codes, errors, lifetimes, and state transitions ([full contract](https://github.com/fvckzest/HP-OS/blob/8a96e39666a80e82c1d7e16b99976e5e00c522c1/docs/api/api.md), [compact reference](https://github.com/fvckzest/HP-OS/blob/8a96e39666a80e82c1d7e16b99976e5e00c522c1/docs/api/api-ref.md)).

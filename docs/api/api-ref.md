@@ -1,5 +1,7 @@
 # HP-OS API reference
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b81d5bdf2d24d3fbeca3c). Check the revision before use.
+
 Compact lookup sheet for the `/v1` API contract. The [full contract](api.md) defines validation, ordering, and recovery rules and identifies which portions have local implementation evidence; local evidence does not prove hosted operation. Contract decisions: [issue #10](https://github.com/fvckzest/HP-OS/issues/10).
 
 ## Contents

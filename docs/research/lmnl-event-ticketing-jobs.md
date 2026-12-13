@@ -1,5 +1,7 @@
 # LMNL event and ticketing jobs inventory
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b813fa59ae743f1dbe6e8). Check the revision before use.
+
 Research for [Inventory LMNL event and ticketing jobs](https://github.com/fvckzest/HP-OS/issues/2), 2026-09-26.
 
 ## Evidence boundary

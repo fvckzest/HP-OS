@@ -94,7 +94,7 @@ export async function issuePaidOrder(siteId: string, orderId: string): Promise<{
       await client.query("commit");
       return { issued: row?.issuance_status === "issued", blocked: row?.issuance_status === "blocked" };
     }
-    if (row.issuance_status !== "pending" && row.issuance_status !== "failed") {
+    if (!row.buyer_id || !row.buyer_name || !row.delivery_email || (row.issuance_status !== "pending" && row.issuance_status !== "failed")) {
       await client.query("commit");
       return { issued: false, blocked: false };
     }

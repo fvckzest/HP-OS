@@ -310,10 +310,11 @@ async function createPaidOrderForEventChange(site, event, label) {
   });
   assert(quote.status === 201, `The Issue #40 ${label} buyer could not get a quote: ` + JSON.stringify(quote.data));
   const email = `${label}-${randomUUID()}@example.test`;
-  const created = await api(site, "/v1/public/orders", {
-    method: "POST", idempotencyKey: randomUUID(),
-    body: { quote_id: quote.data.data.quote_id, buyer: { name: `Issue 40 ${label}`, email } },
-  });
+  const request = { method: "POST", idempotencyKey: randomUUID(), body: { quote_id: quote.data.data.quote_id } };
+  const created = await api(site, "/v1/public/orders", request);
+  const resumed = await api(site, "/v1/public/orders", request);
+  assert(resumed.data.data?.order_id === created.data.data?.order_id && resumed.data.data?.delivery_email === null,
+    "An interrupted checkout must reuse the anonymous reservation.");
   assert(created.status === 201, `The Issue #40 ${label} Order could not be created: ` + JSON.stringify(created.data));
   const order = created.data.data;
   const attempt = await api(site, `/v1/admin/orders/${order.order_id}/payment-attempts`, {
@@ -333,7 +334,8 @@ async function createPaidOrderForEventChange(site, event, label) {
   });
   assert(registered.status === 200, `The Issue #40 ${label} checkout reference could not be saved: ` + JSON.stringify(registered.data));
   const observedAt = new Date().toISOString();
-  const paid = await api(site, `/v1/admin/payment-attempts/${attempt.data.data.attempt_id}/payment-reports`, {
+  const reportPath = `/v1/admin/payment-attempts/${attempt.data.data.attempt_id}/payment-reports`;
+  const report = {
     method: "POST", idempotencyKey: randomUUID(),
     body: {
       connection_id: site.connectionId,
@@ -347,7 +349,25 @@ async function createPaidOrderForEventChange(site, event, label) {
       amount: 2500,
       currency: "USD",
     },
-  });
+  };
+  const malformed = await api(site, reportPath, { ...report, idempotencyKey: randomUUID(),
+    body: { ...report.body, provider_buyer: { name: "Invalid", email: "missing" } } });
+  assert(malformed.status === 422, "Invalid provider details passed validation.");
+  if (label === "one") {
+    await pool.query("update hpos.orders set checkout_expires_at = clock_timestamp() - interval '1 second' where id = $1", [order.order_id]);
+    const partial = await api(site, reportPath, report);
+    const held = await api(site, `/v1/public/orders/${order.order_token}`);
+    assert(partial.status === 201 && held.data.data.payment_status === "paid" &&
+      held.data.data.issuance_status === "not_started" && !held.data.data.tickets.length,
+      "A late payment with missing details must not issue tickets.");
+    const check = await pool.query("select status from hpos.reservations where order_id = $1", [order.order_id]);
+    assert(check.rows[0].status === "held", "Missing identity released paid capacity.");
+    report.idempotencyKey = randomUUID();
+    report.body.source_reference = randomUUID();
+  }
+  report.body.provider_buyer = { name: `Issue 40 ${label}`, email };
+  const paid = await api(site, reportPath, report);
+  await api(site, reportPath, report);
   assert(paid.status === 201 && paid.data.data.attempt.last_outcome === "paid",
     `The Issue #40 ${label} payment could not be confirmed through the Site report boundary: ` + JSON.stringify(paid.data));
   const buyerPage = await api(site, `/v1/public/orders/${order.order_token}`);
@@ -836,16 +856,15 @@ async function verifyPublicPaymentAttemptLifecycle(site) {
   });
   assert(lateRegistration.status === 409 && lateRegistration.data.error.code === "checkout_expired",
     "HP-OS registered provider checkout after its accepted Order deadline.");
-  const lateClosure = await api(site, `/v1/admin/payment-attempts/${lateAttempt.data.data.attempt_id}/setup-failure`, {
+  const lateClosure = await api(site, `/v1/admin/payment-attempts/${lateAttempt.data.data.attempt_id}/closure-reports`, {
     method: "POST", idempotencyKey: randomUUID(), body: {
-      actor,
-      reason: "provider_unavailable",
-      provider_checkout_closed: true,
-      payment_outcome: "not_started",
+      actor, connection_id: site.connectionId, source_reference: randomUUID(),
+      provider_checkout_reference: "square-test-link-29-late", observed_at: new Date().toISOString(),
+      provider_checkout_closed: true, payment_outcome: "not_started",
     },
   });
   assert(lateClosure.status === 200 && lateClosure.data.data.status === "closed",
-    "The Site could not report verified setup failure for a late interrupted checkout.");
+    "A verified closure could not resolve the overdue interrupted checkout.");
   const lateCapacity = await pool.query(
     `select offering.reserved_quantity, reservation.status, order_row.checkout_status
      from hpos.ticket_offerings offering

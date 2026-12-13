@@ -1,5 +1,7 @@
 # Ticketing
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b817a99eac768be6384b1). Check the revision before use.
+
 Issue #43 implements Site-scoped Order and Ticket lists, one-snapshot Event totals, and actual processing/platform fee reporting. Fee components retain provider source revisions and conflicts; explicit confirmations are required before aggregate fee values become complete, so missing information stays pending. Completeness follows provider observation time, so a late-submitted stale confirmation cannot close a newer fee revision. LMNL presentation and provider settlement remain cutover proof.
 
 ## Purpose and ownership

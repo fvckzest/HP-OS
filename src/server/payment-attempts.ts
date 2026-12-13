@@ -283,11 +283,7 @@ function rejectCheckoutReferenceConflict(sameSite: boolean): never {
 async function createAttempt(client: PoolClient, site: AuthenticatedSite, orderId: string): Promise<IdempotentResult> {
   const event = await lockOrderEvent(client, site.siteId, orderId);
   if (event.is_canceled) reject(409, "checkout_ended", "This Event was canceled before provider checkout could start.");
-  const scope = await client.query<{ access_request_id: string | null }>(
-    `select access_request_id from hpos.orders where id = $1 and site_id = $2`,
-    [orderId, site.siteId],
-  );
-  const accessRequestId = scope.rows[0]?.access_request_id ?? null;
+  const accessRequestId = event.access_request_id;
   if (accessRequestId) {
     await client.query(
       `select id from hpos.access_requests where id = $1 and site_id = $2 for update`,
@@ -433,16 +429,15 @@ async function lockOrderEvent(
   client: PoolClient,
   siteId: string,
   orderId: string,
-): Promise<{ id: string; is_canceled: boolean }> {
-  const eventId = await client.query<{ event_id: string }>(
-    `select event_id from hpos.orders where id = $1 and site_id = $2`,
+) {
+  // Lock only the Event here. Private checkout locks the approval before the Order.
+  const locked = await client.query<{ is_canceled: boolean; access_request_id: string | null }>(
+    `select e.is_canceled, o.access_request_id
+     from hpos.orders o
+     join hpos.events e on e.id = o.event_id and e.site_id = o.site_id
+     where o.id = $1 and o.site_id = $2
+     for update of e`,
     [orderId, siteId],
-  );
-  const id = eventId.rows[0]?.event_id;
-  if (!id) reject(404, "not_found", "The Order is not available to this Site.");
-  const locked = await client.query<{ id: string; is_canceled: boolean }>(
-    `select id, is_canceled from hpos.events where id = $1 and site_id = $2 for update`,
-    [id, siteId],
   );
   const row = locked.rows[0];
   if (!row) reject(404, "not_found", "The Order is not available to this Site.");
@@ -450,18 +445,14 @@ async function lockOrderEvent(
 }
 
 async function lockAttemptEvent(client: PoolClient, siteId: string, attemptId: string): Promise<void> {
-  const order = await client.query<{ event_id: string }>(
-    `select order_row.event_id
-     from hpos.payment_attempts attempt
-     join hpos.orders order_row on order_row.id = attempt.order_id and order_row.site_id = attempt.site_id
-     where attempt.id = $1 and attempt.site_id = $2`,
-    [attemptId, siteId],
-  );
-  const eventId = order.rows[0]?.event_id;
-  if (!eventId) reject(404, "not_found", "The payment attempt is not available to this Site.");
   const locked = await client.query(
-    `select id from hpos.events where id = $1 and site_id = $2 for update`,
-    [eventId, siteId],
+    `select e.id
+     from hpos.payment_attempts attempt
+     join hpos.orders o on o.id = attempt.order_id and o.site_id = attempt.site_id
+     join hpos.events e on e.id = o.event_id and e.site_id = o.site_id
+     where attempt.id = $1 and attempt.site_id = $2
+     for update of e`,
+    [attemptId, siteId],
   );
   if (!locked.rows[0]) reject(404, "not_found", "The payment attempt is not available to this Site.");
 }
@@ -716,7 +707,10 @@ async function reportClosure(
   if (attempt.provider_checkout_reference && attempt.provider_checkout_reference !== checkoutReference) {
     reject(409, "provider_reference_conflict", "The closure report does not match the provider checkout reference recorded on the attempt.");
   }
-  if (!attempt.provider_checkout_reference && attempt.status !== "creating") {
+  // The expiry worker may have marked interrupted setup for verification
+  // before the Site can confirm closure of its journaled checkout.
+  if (!attempt.provider_checkout_reference && attempt.status !== "creating"
+    && !(attempt.status === "requires_verification" && !attempt.provider_payment_reference && !attempt.last_outcome)) {
     reject(409, "provider_reference_missing", "The closure report does not match an unresolved setup attempt.");
   }
 

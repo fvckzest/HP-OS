@@ -1,5 +1,7 @@
 # First-release technology
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b81cc8608c76afd0ca434). Check the revision before use.
+
 This document records the technology and implementation-order decisions agreed during [issue #11](https://github.com/fvckzest/HP-OS/issues/11). [Issue #23](https://github.com/fvckzest/HP-OS/issues/23) provides a local Next.js application, direct PostgreSQL access, and version-controlled migrations. [Issue #24](https://github.com/fvckzest/HP-OS/issues/24) adds the first `/v1` slice for Site-key authentication and payment-configuration reads. Issues #26–#29 add local Event setup and sales, a public single-Ticket quote and unpaid Order/Reservation, and Site-owned checkout attempts. [Issue #30](https://github.com/fvckzest/HP-OS/issues/30) adds local Site-verified payment reporting, durable Ticket issuance, and buyer reads. Broader ticketing and hosted readiness remain incomplete or unverified; local synthetic provider evidence does not prove live payment behavior.
 
 ## Language and deployment

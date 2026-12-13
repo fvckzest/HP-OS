@@ -81,8 +81,7 @@ export async function withApiIdempotency(
     ? null
     : legacyPostFingerprint(request, legacyPostBody);
   try {
-    await client.query("begin");
-    await client.query("set local lock_timeout = '1s'");
+    await client.query("begin; set local lock_timeout = '1s'");
     const inserted = await client.query(
       `insert into hpos.api_idempotency_records (site_id, idempotency_key, request_fingerprint)
        values ($1, $2, $3) on conflict (site_id, idempotency_key) do nothing returning idempotency_key`,

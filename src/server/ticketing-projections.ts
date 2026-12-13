@@ -27,12 +27,12 @@ export interface EventRow extends QueryResultRow, PublicEventProjectionRow {
 export interface IssuanceRow extends EventRow {
   order_id: string;
   event_id: string;
-  buyer_id: string;
+  buyer_id: string | null;
   quote_id: string;
   order_reference: string;
-  buyer_name: string;
-  delivery_email: string;
-  checkout_identity: Record<string, unknown>;
+  buyer_name: string | null;
+  delivery_email: string | null;
+  checkout_identity: Record<string, unknown> | null;
   access_request_id: string | null;
   approved_attendee_name: string | null;
   approved_attendee_email: string | null;

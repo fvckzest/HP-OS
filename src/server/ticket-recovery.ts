@@ -84,6 +84,7 @@ async function latestTicketEmailJob(client: PoolClient, siteId: string, orderId:
 }
 
 function ticketEmailPayload(row: IssuanceRow) {
+  if (!row.buyer_name || !row.delivery_email) throw new ApiOperationError(409, "invalid_state", "Verify the buyer before delivery.");
   if (!row.order_token) throw new ApiOperationError(409, "invalid_state", "The Order has no current buyer access token.");
   const event = publicEventData(row);
   return {

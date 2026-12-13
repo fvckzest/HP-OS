@@ -1,5 +1,7 @@
 # Events
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42e13b64432b811682fafefd8a2fd02c). Check the revision before use.
+
 ## Purpose and ownership
 
 HP-OS owns each Site's operational Event records. LMNL is the first Site and owns staff CRUD and public presentation. Events are not shared between Sites. See [ownership](../ownership.md). The first-release jobs were selected in [ticket #6](https://github.com/fvckzest/HP-OS/issues/6); the journey rules below were settled in [ticket #8](https://github.com/fvckzest/HP-OS/issues/8).

@@ -1,5 +1,7 @@
 # Organization and Site ownership
 
+> Retained for migration. Start with [the Notion guide](https://app.notion.com/p/42d13b64432b81e89098f73f06e11732). Check the revision before use.
+
 ## Purpose
 
 This file holds boundaries shared by events, ticketing, and later features. The first-release decision was recorded in [ticket #3](https://github.com/fvckzest/HP-OS/issues/3#issuecomment-5848567711). Keeping it here avoids repeating the same ownership rules in every feature file.

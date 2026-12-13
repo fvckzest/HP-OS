@@ -115,6 +115,7 @@ export async function enqueueEventNotificationJobs(client: PoolClient, input: Ev
      select $1, $2, $3::uuid, order_row.id, clock_timestamp(), ${payload}
      from hpos.orders order_row
      where order_row.site_id = $1 and order_row.event_id = $3::uuid and order_row.payment_status = 'paid'
+       and order_row.delivery_email is not null
      order by order_row.created_at, order_row.id`,
     [
       input.siteId,

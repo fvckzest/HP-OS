@@ -1,3 +1,4 @@
+import { parseBuyer } from "./checkout-buyer";
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { apiFailure, apiSuccess } from "./api-response";
@@ -16,6 +17,7 @@ const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]
 const OUTCOMES = new Set(["processing", "paid", "failed", "canceled", "unknown"]);
 
 interface ReportInput {
+  provider_buyer?: { name: string; email: string };
   connection_id: string;
   source_reference: string;
   provider_checkout_reference: string;
@@ -58,7 +60,7 @@ async function enqueueLateCancellationNotice(client: PoolClient, attempt: Locked
     [attempt.site_id, attempt.order_id],
   );
   const row = details.rows[0];
-  if (!row) return;
+  if (!row?.delivery_email) return;
   const existing = await client.query(
     `select id from hpos.notification_jobs
      where site_id = $1 and event_id = $2 and order_id = $3 and kind = 'event_canceled'
@@ -137,7 +139,7 @@ function validReference(value: unknown): value is string {
 
 function parseInput(value: Record<string, unknown>): ReportInput | Response {
   const allowed = ["connection_id", "source_reference", "provider_checkout_reference", "provider_payment_reference",
-    "outcome", "observed_at", "payment_started_at", "provider_can_take_payment", "amount", "currency"];
+    "outcome", "observed_at", "payment_started_at", "provider_can_take_payment", "amount", "currency", "provider_buyer"];
   if (Object.keys(value).some((key) => !allowed.includes(key))) {
     return apiFailure(422, "validation_failed", "A payment report contains an unsupported field.");
   }
@@ -174,7 +176,13 @@ function parseInput(value: Record<string, unknown>): ReportInput | Response {
   if (value.outcome === "paid" && (!hasAmount || Number(value.amount) < 1 || value.provider_payment_reference === null)) {
     return apiFailure(422, "validation_failed", "A paid report requires a provider payment reference and positive amount and currency.");
   }
+  const buyer = value.provider_buyer === undefined ? null : parseBuyer(value.provider_buyer, "provider_buyer");
+  if (buyer instanceof Response) return buyer;
+  if (buyer && value.outcome !== "paid") {
+    return apiFailure(422, "validation_failed", "Only confirmed payments can supply a buyer.");
+  }
   return {
+    ...(buyer ? { provider_buyer: { name: buyer.name, email: buyer.email } } : {}),
     connection_id: value.connection_id,
     source_reference: value.source_reference.trim(),
     provider_checkout_reference: value.provider_checkout_reference.trim(),
@@ -412,7 +420,7 @@ async function retainReport(
     [reportId, attempt.site_id, attempt.id, attempt.connection_id, input.source_reference, inputFingerprint,
       input.provider_checkout_reference, input.provider_payment_reference, input.outcome, input.observed_at,
       input.payment_started_at, input.provider_can_take_payment, input.amount ?? null, input.currency ?? null,
-      JSON.stringify({ ...input, connection_id: input.connection_id })],
+      JSON.stringify({ ...input, provider_buyer: undefined })],
   );
   await addConflictIssue(client, attempt, reportId, conflictMessage);
   await client.query(
@@ -555,7 +563,7 @@ async function createPaymentReport(
     [reportId, site.siteId, attempt.id, attempt.connection_id, input.source_reference, inputFingerprint,
       input.provider_checkout_reference, input.provider_payment_reference, input.outcome, input.observed_at,
       input.payment_started_at, input.provider_can_take_payment, input.amount ?? null, input.currency ?? null,
-      JSON.stringify(input)],
+      JSON.stringify({ ...input, provider_buyer: undefined })],
   );
 
   const latest = await client.query<{ observed_at: Date }>(
@@ -583,6 +591,25 @@ async function createPaymentReport(
   if (staleNonPaid) {
     const refreshed = await lockAttempt(client, site.siteId, attempt.id);
     return reportResult(reportId, false, refreshed ?? attempt, attempt.order_id);
+  }
+
+  // The order is locked. Only matching, verified paid evidence can fill an
+  // empty snapshot. Later reports must never undo a staff email correction.
+  if (input.outcome === "paid" && input.provider_buyer) {
+    const buyer = input.provider_buyer;
+    await client.query(
+      `with identity as (
+         insert into hpos.buyers (site_id, normalized_email, name)
+         select site_id, $3, $4 from hpos.orders
+         where id = $1 and site_id = $2 and buyer_id is null
+         on conflict (site_id, normalized_email) do update set name = excluded.name, updated_at = clock_timestamp()
+         returning id
+       )
+       update hpos.orders set buyer_id = identity.id, buyer_name = $4,
+         delivery_email = $5, checkout_identity = $6::jsonb
+       from identity where orders.id = $1 and orders.site_id = $2 and orders.buyer_id is null`,
+      [attempt.order_id, site.siteId, buyer.email.toLowerCase(), buyer.name, buyer.email, JSON.stringify(buyer)],
+    );
   }
 
   const confirmedNonPayment = (input.outcome === "failed" || input.outcome === "canceled")
@@ -620,7 +647,7 @@ async function createPaymentReport(
            else private_approval_consumed
          end,
          checkout_status = $4,
-         issuance_status = case when $3 = 'paid' and issuance_status = 'not_started' then 'pending' else issuance_status end,
+         issuance_status = case when $3 = 'paid' and buyer_id is not null and issuance_status = 'not_started' then 'pending' else issuance_status end,
          version = version + 1, updated_at = clock_timestamp()
      where id = $1 and site_id = $2`,
     [attempt.order_id, site.siteId, nextPaymentStatus, nextCheckoutStatus],
