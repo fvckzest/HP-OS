@@ -148,25 +148,25 @@ export async function issuePaidOrder(siteId: string, orderId: string): Promise<{
     }
 
     const orderAccess = row.order_token as string;
-    const tickets: Array<{ id: string; token: string; qr: string; ordinal: number }> = [];
-    for (let ordinal = 1; ordinal <= row.quantity; ordinal += 1) {
-      const ticket = {
-        id: randomUUID(),
-        token: randomBytes(32).toString("base64url"),
-        qr: randomBytes(32).toString("base64url"),
-        ordinal,
-      };
-      await client.query(
-        `insert into hpos.tickets (
-           id, site_id, order_id, event_id, offering_id, ordinal, attendee_name,
-           approved_attendee_email, ticket_token, ticket_token_hash, qr_payload, qr_token_hash
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [ticket.id, siteId, orderId, row.event_id, row.ticket_offering_id, ordinal,
-          row.approved_attendee_name, row.approved_attendee_email,
-          ticket.token, hashToken(ticket.token), ticket.qr, hashToken(ticket.qr)],
-      );
-      tickets.push(ticket);
-    }
+    const tickets = Array.from({ length: row.quantity }, () => ({
+      id: randomUUID(),
+      token: randomBytes(32).toString("base64url"),
+      qr: randomBytes(32).toString("base64url"),
+    }));
+    const inserted = await client.query(
+      `insert into hpos.tickets (
+         id, site_id, order_id, event_id, offering_id, ordinal, attendee_name,
+         approved_attendee_email, ticket_token, ticket_token_hash, qr_payload, qr_token_hash
+       )
+       select t.id, $1, $2, $3, $4, t.ordinal, $5, $6, t.token, t.token_hash, t.qr, t.qr_hash
+       from unnest($7::uuid[], $8::text[], $9::text[], $10::text[], $11::text[])
+         with ordinality as t(id, token, token_hash, qr, qr_hash, ordinal)
+       order by t.ordinal`,
+      [siteId, orderId, row.event_id, row.ticket_offering_id, row.approved_attendee_name,
+        row.approved_attendee_email, tickets.map(t => t.id), tickets.map(t => t.token),
+        tickets.map(t => hashToken(t.token)), tickets.map(t => t.qr), tickets.map(t => hashToken(t.qr))],
+    );
+    if (inserted.rowCount !== row.quantity) throw new Error("Incomplete Ticket set.");
 
     await client.query(
       `update hpos.reservations

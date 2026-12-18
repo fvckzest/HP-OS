@@ -153,7 +153,14 @@ function mapCheckoutDatabaseError(error: unknown): Response | null {
   return null;
 }
 
-async function lockedPricing(client: PoolClient, siteId: string, eventId: string): Promise<PricingRow> {
+async function lockedPricing(client: PoolClient, siteId: string, sourceId: string, purpose: "quote" | "order"): Promise<PricingRow> {
+  // Quotes only read capacity. Orders serialize on their Event and offering.
+  // Both hold fee terms stable without blocking readers for other Events.
+  // Resolve the quote in the pricing query. Lock the quote separately after the Event.
+  const eventId = purpose === "order"
+    ? "(select event_id from hpos.public_quotes where id = $2 and site_id = $1)"
+    : "$2";
+  const inventoryLock = purpose === "order" ? "for update" : "for share";
   const result = await client.query<PricingRow>(
     `select e.id, e.site_id, e.ticket_offering_id, e.title, e.publication_status,
             e.visibility, e.is_canceled, e.is_archived, e.sales_paused, e.ends_at,
@@ -165,11 +172,12 @@ async function lockedPricing(client: PoolClient, siteId: string, eventId: string
        on o.id = e.ticket_offering_id and o.event_id = e.id and o.site_id = e.site_id
      join hpos.sites site on site.id = e.site_id
      join hpos.organizations organization on organization.id = site.organization_id
-     where e.site_id = $1 and e.id = $2
-     for update of e, o, organization`,
-    [siteId, eventId],
+     where e.site_id = $1 and e.id = ${eventId}
+     ${inventoryLock} of e, o for share of organization`,
+    [siteId, sourceId],
   );
   const row = result.rows[0];
+  if (!row && purpose === "order") operationError(404, "not_found", "The quote is not available to this Site.");
   if (!row) operationError(404, "not_found", "The Event is not available to this Site.");
   return row;
 }
@@ -265,7 +273,7 @@ async function createQuote(
   quantity: number,
   accessRequestToken: string | null = null,
 ): Promise<IdempotentResult> {
-  const row = await lockedPricing(client, site.siteId, eventId);
+  const row = await lockedPricing(client, site.siteId, eventId, "quote");
   if (accessRequestToken && row.visibility === "public") {
     operationError(409, "access_not_required", "This Event accepts public checkout instead of an approval token.");
   }
@@ -338,13 +346,7 @@ async function createOrder(
   buyer: { name: string; email: string; normalizedEmail: string } | null,
   accessRequestToken: string | null,
 ): Promise<IdempotentResult> {
-  const quoteEvent = await client.query<{ event_id: string }>(
-    `select event_id from hpos.public_quotes where id = $1 and site_id = $2`,
-    [quoteId, site.siteId],
-  );
-  const eventId = quoteEvent.rows[0]?.event_id;
-  if (!eventId) operationError(404, "not_found", "The quote is not available to this Site.");
-  const row = await lockedPricing(client, site.siteId, eventId);
+  const row = await lockedPricing(client, site.siteId, quoteId, "order");
   const selectedQuote = await client.query<QuoteRow & { used_at: boolean }>(
     `select quote.*,
             exists (select 1 from hpos.orders order_row where order_row.quote_id = quote.id) as used_at
@@ -414,7 +416,7 @@ async function createOrder(
       and mapping.event_id = $3
       and mapping.connection_id = connection.id
      where assignment.site_id = $1 and assignment.unassigned_at is null
-     for update of assignment, connection`,
+     for share of assignment, connection`,
     [site.siteId, quote.offering_id, quote.event_id],
   );
   const connection = selectedConnection.rows[0];
@@ -451,8 +453,11 @@ async function createOrder(
   const orderReference = `HPO-${randomBytes(5).toString("hex").toUpperCase()}`;
   const orderToken = randomBytes(32).toString("base64url");
   const orderTokenHash = createHash("sha256").update(orderToken, "utf8").digest("hex");
-  const insertedOrder = await client.query<{ created_at: Date; checkout_expires_at: Date }>(
-    `insert into hpos.orders (
+  // Each write consumes the preceding RETURNING rows. A failed capacity check
+  // raises the same domain error and rolls the Order back to the API savepoint.
+  const insertedOrder = await client.query<{ created_at: Date; checkout_expires_at: Date; reserved: boolean }>(
+    `with created as (
+     insert into hpos.orders (
        id, site_id, event_id, offering_id, buyer_id, quote_id, order_reference,
        buyer_name, delivery_email, checkout_identity, accepted_quote,
        checkout_expires_at, order_token_hash, payment_connection_id, provider_mapping, order_token,
@@ -464,7 +469,20 @@ async function createOrder(
      from hpos.public_quotes quote_row
      where quote_row.id = $6 and quote_row.site_id = $2
        and quote_row.expires_at > clock_timestamp()
-     returning created_at, checkout_expires_at`,
+     returning id, site_id, event_id, offering_id, created_at, checkout_expires_at
+     ), capacity as (
+       update hpos.ticket_offerings o
+       set reserved_quantity = o.reserved_quantity + $19
+       from created c
+       where o.id = c.offering_id and o.site_id = c.site_id and o.capacity - o.reserved_quantity >= $19
+       returning o.id
+     ), held as (
+       insert into hpos.reservations (id, site_id, event_id, offering_id, order_id, quantity, expires_at)
+       select $20, c.site_id, c.event_id, c.offering_id, c.id, $19, c.checkout_expires_at
+       from created c join capacity on capacity.id = c.offering_id
+       returning id
+     )
+     select created_at, checkout_expires_at, exists (select 1 from held) as reserved from created`,
     [orderId, site.siteId, quote.event_id, row.ticket_offering_id, buyerRow?.rows[0].id,
       quote.id, orderReference, buyer?.name, buyer?.email,
       buyer && JSON.stringify({ name: buyer.name, email: buyer.email }),
@@ -481,30 +499,20 @@ async function createOrder(
       }),
       orderTokenHash, connection.id,
       connection.provider_mapping ? JSON.stringify(connection.provider_mapping) : null,
-      orderToken, quote.access_request_id, privateAccess?.name ?? null, privateAccess?.email ?? null],
+      orderToken, quote.access_request_id, privateAccess?.name ?? null, privateAccess?.email ?? null,
+      quote.quantity, reservationId],
   );
   if (insertedOrder.rowCount !== 1) {
     operationError(409, "quote_expired", "This quote expired. Request a new quote and show its total before checkout.");
   }
   const reservationExpiry = insertedOrder.rows[0].checkout_expires_at;
-  const reserved = await client.query(
-    `update hpos.ticket_offerings
-     set reserved_quantity = reserved_quantity + $3
-     where id = $1 and site_id = $2 and capacity - reserved_quantity >= $3
-     returning id`,
-    [row.ticket_offering_id, site.siteId, quote.quantity],
-  );
-  if (reserved.rowCount !== 1) insufficientCapacity(available);
-  await client.query(
-    `insert into hpos.reservations (id, site_id, event_id, offering_id, order_id, quantity, expires_at)
-     values ($1, $2, $3, $4, $5, $6, $7)`,
-    [reservationId, site.siteId, quote.event_id, row.ticket_offering_id, orderId, quote.quantity, reservationExpiry],
-  );
+  if (!insertedOrder.rows[0].reserved) insufficientCapacity(available);
 
   return {
     status: 201,
     data: {
       order_id: orderId,
+      event_id: quote.event_id,
       order_reference: orderReference,
       quantity: quote.quantity,
       created_at: insertedOrder.rows[0].created_at.toISOString(),

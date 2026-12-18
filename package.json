@@ -20,6 +20,7 @@
     "verify:notifications": "node scripts/verify-notifications.mjs",
     "verify:events": "node scripts/verify-events.mjs",
     "benchmark:events": "node scripts/benchmark-event-fanout.mjs",
+    "benchmark:claims": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/benchmark-claims.mjs",
     "verify:recovery": "node scripts/verify-recovery.mjs",
     "verify:private-access": "node scripts/verify-private-access.mjs",
     "verify:historical-connections": "node scripts/verify-historical-connections.mjs",
@@ -27,8 +28,13 @@
     "check:platform-sandboxes": "node scripts/check-platform-sandboxes.mjs",
     "verify:group-wallet": "node scripts/verify-group-wallet.mjs",
     "verify:ticket-numbers": "node scripts/verify-ticket-numbers.mjs",
-    "verify:diagnostics": "node --experimental-strip-types scripts/verify-diagnostics.mjs",
-    "verify:http-request": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/verify-http-request.mjs"
+    "verify:diagnostics": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/verify-diagnostics.mjs",
+    "verify:http-request": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/verify-http-request.mjs",
+    "api:generate": "node --experimental-strip-types scripts/api/generate.mjs",
+    "sdk:build": "tsc -p sdk",
+    "api:check": "node --experimental-strip-types scripts/api/generate.mjs --check && pnpm sdk:build && node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs --test scripts/api/*.test.mjs",
+    "verify:contract": "pnpm api:check && node --experimental-strip-types scripts/api/verify.mjs",
+    "health:local": "node scripts/api/health.mjs"
   },
   "dependencies": {
     "next": "16.5.0",
@@ -37,10 +43,14 @@
     "react-dom": "19.3.0"
   },
   "devDependencies": {
+    "@apidevtools/swagger-parser": "^12.1.0",
     "@types/node": "^24.0.0",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "openapi-typescript": "^7.13.0",
     "stripe": "23.2.0",
     "supabase": "2.113.0",
     "typescript": "^5.9.0"

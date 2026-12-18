@@ -57,7 +57,7 @@ const diagnostic = JSON.parse(output[0]);
 assert.deepEqual(diagnostic, {
   event: "hpos.server_failure",
   request_id: requestId,
-  operation: "POST /v1/admin/notification-jobs/:token",
+  operation: "UNKNOWN /v1",
   failure_category: "temporary_dependency",
   database_error_code: "08006",
   error_type: "DatabaseError",
@@ -94,6 +94,7 @@ async function withNextServer(databaseUrl, callback) {
       NODE_ENV: "development",
       HPOS_DATABASE_URL: databaseUrl,
       CRON_SECRET: "",
+      HPOS_REQUEST_METRICS: "1",
       NEXT_TELEMETRY_DISABLED: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],

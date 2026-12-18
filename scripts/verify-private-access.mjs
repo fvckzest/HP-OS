@@ -401,6 +401,8 @@ async function verifyPrivateRequestLifecycle(site, otherSite) {
   const corrected = await submitRequest(site, earlyEvent.event_id, "Needs Correction", "correction@example.test");
   assert(corrected.status === 201, "The pending correction fixture could not be submitted.");
   const pending = await findRequest(site, earlyEvent.event_id, (row) => row.email === "correction@example.test");
+  const current = await api(site, `/v1/admin/access-requests/${pending.request_id}`);
+  assert(current.status === 200 && dataOf(current).request_id === pending.request_id, "The Site could not read its Access Request.");
   assertError(await api(otherSite, `/v1/admin/access-requests/${pending.request_id}`), 404, "not_found",
     "A different Site could read an Access Request.");
   assertError(await api(otherSite, `/v1/admin/access-requests/${pending.request_id}`, {

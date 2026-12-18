@@ -1,0 +1,11 @@
+{
+  "name": "@hpos/client",
+  "version": "0.2.0",
+  "description": "Typed HP-OS v1 client for Site backends",
+  "private": true,
+  "type": "module",
+  "files": ["dist"],
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "engines": { "node": ">=22.6" },
+  "sideEffects": false
+}

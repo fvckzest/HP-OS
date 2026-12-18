@@ -1,14 +1,17 @@
+import { requestContext } from "./request-context";
 import { randomUUID } from "node:crypto";
 
 export interface ApiResponseOptions {
   nextCursor?: string | null;
   requestId?: string;
+  idempotencyReplayed?: boolean;
 }
 
 export function apiSuccess(data: unknown, status = 200, options: ApiResponseOptions = {}): Response {
-  const requestId = options.requestId ?? randomUUID();
+  const requestId = options.requestId ?? requestContext.getStore()?.id ?? randomUUID();
   return Response.json({
     data,
+    ...(options.idempotencyReplayed !== undefined && { idempotency_replayed: options.idempotencyReplayed }),
     ...(Object.hasOwn(options, "nextCursor") ? { pagination: { next_cursor: options.nextCursor ?? null } } : {}),
     request_id: requestId,
   }, {
@@ -23,7 +26,7 @@ export function apiFailure(
   message: string,
   options: { details?: Array<{ field: string; code: string; message: string }>; retryAfter?: number; requestId?: string } = {},
 ): Response {
-  const requestId = options.requestId ?? randomUUID();
+  const requestId = options.requestId ?? requestContext.getStore()?.id ?? randomUUID();
   const headers = new Headers({ "Cache-Control": "no-store" });
   if (options.retryAfter !== undefined) headers.set("Retry-After", String(options.retryAfter));
   headers.set("X-Request-Id", requestId);

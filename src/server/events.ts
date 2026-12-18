@@ -1,3 +1,4 @@
+import { listLimit } from "./pagination";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { apiFailure, apiSuccess } from "./api-response";
@@ -662,12 +663,6 @@ function cursorFor(site: AuthenticatedSite, mode: string, scope: string, timesta
   const payload = Buffer.from(JSON.stringify({ mode, siteId: site.siteId, scope, issuedAt: new Date().toISOString(), at: timestamp, id }), "utf8").toString("base64url");
   const signature = createHmac("sha256", site.cursorSigningKey).update(payload).digest("base64url");
   return `${payload}.${signature}`;
-}
-
-function listLimit(value: string | null): number | Response {
-  if (value === null) return 50;
-  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 100) return fieldError("limit", "out_of_range", "limit must be an integer from 1 to 100.");
-  return Number(value);
 }
 
 async function listEvents(request: Request, site: AuthenticatedSite, admin: boolean): Promise<Response> {

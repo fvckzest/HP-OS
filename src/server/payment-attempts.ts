@@ -1,3 +1,4 @@
+import { listLimit } from "./pagination";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { apiFailure, apiSuccess } from "./api-response";
@@ -132,14 +133,6 @@ function paymentAttemptListData(row: PaymentAttemptListRow) {
     requires_verification: row.requires_verification,
     requires_report_work: row.requires_report_work,
   };
-}
-
-function listLimit(value: string | null): number | Response {
-  if (value === null) return 50;
-  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 100) {
-    return fieldError("limit", "out_of_range", "limit must be an integer from 1 to 100.");
-  }
-  return Number(value);
 }
 
 function listCursor(site: AuthenticatedSite, filters: object, limit: number, row: { created_at: Date; created_cursor_time?: string; id: string }): string {
@@ -373,36 +366,39 @@ async function createAttempt(client: PoolClient, site: AuthenticatedSite, orderI
   }
 
   const attemptId = randomUUID();
-  const inserted = await client.query<AttemptRow>(
-    `insert into hpos.payment_attempts (
+  // The Order and reservation are already locked. Advance both only for
+  // this inserted attempt and check each transition before committing.
+  const inserted = await client.query<AttemptRow & { held: boolean; advanced: boolean }>(
+    `with created as (
+     insert into hpos.payment_attempts (
        id, site_id, order_id, connection_id, provider, environment, account_reference,
        location_reference, account_eligibility_status, platform_fee_eligibility_status,
        currency, total_amount, platform_fee_amount, provider_mapping,
        status, provider_can_take_payment
      ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, 'creating', null)
-     returning *`,
+     returning *
+     ), held as (
+       update hpos.reservations r
+       set awaiting_provider_verification = true, updated_at = clock_timestamp()
+       from created c
+       where r.id = $15 and r.site_id = c.site_id and r.order_id = c.order_id and r.status = 'held'
+       returning r.order_id, r.site_id
+     ), advanced as (
+       update hpos.orders o
+       set checkout_status = 'awaiting_payment_result', version = o.version + 1, updated_at = clock_timestamp()
+       from held
+       where o.id = held.order_id and o.site_id = held.site_id and o.checkout_status = 'active'
+       returning o.id
+     )
+     select created.*, exists (select 1 from held) as held, exists (select 1 from advanced) as advanced
+     from created`,
     [attemptId, site.siteId, order.id, connection.id, connection.provider, connection.environment,
       connection.account_reference, connection.location_reference, connection.account_eligibility_status,
       connection.platform_fee_eligibility_status, total.currency, total.amount, platformFee.amount,
-      order.provider_mapping ? JSON.stringify(order.provider_mapping) : null],
+      order.provider_mapping ? JSON.stringify(order.provider_mapping) : null, reservation.id],
   );
-  const held = await client.query(
-    `update hpos.reservations
-     set awaiting_provider_verification = true, updated_at = clock_timestamp()
-     where id = $1 and site_id = $2 and status = 'held'
-     returning id`,
-    [reservation.id, site.siteId],
-  );
-  if (held.rowCount !== 1) reject(409, "checkout_ended", "The Order no longer holds Ticket capacity.");
-
-  const updatedOrder = await client.query(
-    `update hpos.orders
-     set checkout_status = 'awaiting_payment_result', version = version + 1, updated_at = clock_timestamp()
-     where id = $1 and site_id = $2 and checkout_status = 'active'
-     returning id`,
-    [order.id, site.siteId],
-  );
-  if (updatedOrder.rowCount !== 1) reject(409, "payment_attempt_in_progress", "The Order changed while the payment attempt was being created.");
+  if (!inserted.rows[0]?.held) reject(409, "checkout_ended", "The Order no longer holds Ticket capacity.");
+  if (!inserted.rows[0].advanced) reject(409, "payment_attempt_in_progress", "The Order changed while the payment attempt was being created.");
 
   return { status: 201, data: paymentAttemptData(inserted.rows[0]) };
 }
@@ -492,16 +488,21 @@ async function registerCheckoutReference(
   if (attempt.checkout_status !== "awaiting_payment_result") {
     reject(409, "invalid_state", "The Order is not awaiting provider checkout setup.");
   }
-  const checkoutDeadline = await client.query<{ expired: boolean }>(
-    `select checkout_expires_at <= clock_timestamp() as expired
-     from hpos.orders where id = $1 and site_id = $2`,
-    [attempt.order_id, site.siteId],
+  const checkoutReference = typeof body.provider_checkout_reference === "string" ? body.provider_checkout_reference.trim() : "";
+  const checks = await client.query<{ expired: boolean; same_site: boolean | null; same_attempt: boolean | null }>(
+    `select o.checkout_expires_at <= clock_timestamp() as expired,
+            owner.site_id = o.site_id as same_site, owner.id = $5 as same_attempt
+     from hpos.orders o
+     left join hpos.payment_attempts owner
+       on owner.connection_id = $3 and owner.provider_checkout_reference = $4
+     where o.id = $1 and o.site_id = $2`,
+    [attempt.order_id, site.siteId, attempt.connection_id, checkoutReference.length <= 500 ? checkoutReference : null, attemptId],
   );
-  if (checkoutDeadline.rows[0]?.expired) {
+  const check = checks.rows[0];
+  if (!check || check.expired) {
     reject(409, "checkout_expired", "This checkout expired before its provider reference could be registered.");
   }
-  if (typeof body.provider_checkout_reference !== "string"
-    || !body.provider_checkout_reference.trim() || body.provider_checkout_reference.trim().length > 500) {
+  if (!checkoutReference || checkoutReference.length > 500) {
     reject(422, "validation_failed", "Provide the provider checkout reference returned by the Site-owned provider call.", [
       { field: "provider_checkout_reference", code: "invalid_reference", message: "Use a non-empty provider reference of at most 500 characters." },
     ]);
@@ -511,17 +512,7 @@ async function registerCheckoutReference(
       { field: "provider_can_take_payment", code: "must_be_true", message: "Confirm the checkout can take payment before registering its reference." },
     ]);
   }
-  const checkoutReference = body.provider_checkout_reference.trim();
-  const existingReference = await client.query<{ same_site: boolean; same_attempt: boolean }>(
-    `select attempt.site_id = $3::uuid as same_site,
-            attempt.id = $4::uuid as same_attempt
-     from hpos.payment_attempts attempt
-     where attempt.connection_id = $1 and attempt.provider_checkout_reference = $2
-     limit 1`,
-    [attempt.connection_id, checkoutReference, site.siteId, attemptId],
-  );
-  const existingOwner = existingReference.rows[0];
-  if (existingOwner && !existingOwner.same_attempt) rejectCheckoutReferenceConflict(existingOwner.same_site);
+  if (check.same_attempt === false) rejectCheckoutReferenceConflict(check.same_site === true);
   if (attempt.provider_checkout_reference && attempt.provider_checkout_reference !== checkoutReference) {
     reject(409, "provider_reference_conflict", "The payment attempt already has a different provider checkout reference.");
   }
@@ -541,7 +532,7 @@ async function registerCheckoutReference(
        returning *`,
       [attemptId, site.siteId, checkoutReference, attempt.event_is_canceled === true],
     );
-    await client.query("release savepoint checkout_reference_registration");
+    // The outer transaction releases the savepoint on commit.
     return { status: 200, data: paymentAttemptData(updated.rows[0]) };
   } catch (error) {
     await client.query("rollback to savepoint checkout_reference_registration");

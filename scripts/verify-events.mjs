@@ -9,7 +9,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.HPOS_VERIFY_EVENTS_PORT ?? 3276);
 const origin = "http://127.0.0.1:" + port;
 const databaseUrl = process.env.HPOS_DATABASE_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
-const env = { ...process.env, NODE_ENV: "development", HPOS_DATABASE_URL: databaseUrl, NEXT_TELEMETRY_DISABLED: "1" };
+const cronSecret = randomUUID();
+const env = { ...process.env, CRON_SECRET: cronSecret, NODE_ENV: "development", HPOS_DATABASE_URL: databaseUrl, NEXT_TELEMETRY_DISABLED: "1" };
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 5, connectionTimeoutMillis: 2_000 });
 const organizationIds = [];
 const siteIds = [];
@@ -112,7 +113,7 @@ function createSharedConnectionSiteFixture(source) {
 }
 
 async function api(site, pathName, { method = "GET", idempotencyKey, body, fetchImpl = fetch } = {}) {
-  const headers = { Authorization: "Bearer " + site.apiKey };
+  const headers = { Authorization: "Bearer " + (pathName === "/api/cron/process" ? cronSecret : site.apiKey) };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const response = await fetchImpl(origin + pathName, {
@@ -382,6 +383,27 @@ async function createPaidOrderForEventChange(site, event, label) {
   };
 }
 
+// Hold the same read locks as another checkout. A writer lock here would
+// block until the timeout and fail the test. Always release the test locks.
+async function withCheckoutReader(site, eventId, request) {
+  const reader = await pool.connect();
+  try {
+    await reader.query("begin");
+    await reader.query("select id from hpos.organizations where id = $1 for share", [site.organizationId]);
+    await reader.query("select id from hpos.payment_connections where id = $1 for share", [site.connectionId]);
+    await reader.query("select site_id from hpos.site_payment_connection_assignments where site_id = $1 for share", [site.siteId]);
+    if (eventId) {
+      await reader.query("select id from hpos.events where id = $1 for share", [eventId]);
+      await reader.query("select id from hpos.ticket_offerings where event_id = $1 for share", [eventId]);
+    }
+    const signal = AbortSignal.timeout(5000);
+    return await request((url, options) => fetch(url, { ...options, signal }));
+  } finally {
+    await reader.query("rollback");
+    reader.release();
+  }
+}
+
 async function verifyPublicSingleTicketCheckout(site) {
   const now = Date.now();
   const event = await createPublishedEvent(site, {
@@ -399,7 +421,8 @@ async function verifyPublicSingleTicketCheckout(site) {
   const quoteBody = { quantity: 1 };
   const quoteKey = randomUUID();
   const quotePath = "/v1/public/events/" + event.event_id + "/quotes";
-  const simultaneousQuotes = await Promise.all([0, 1].map(() => api(site, quotePath, { method: "POST", idempotencyKey: quoteKey, body: quoteBody })));
+  const simultaneousQuotes = await withCheckoutReader(site, event.event_id, fetchImpl =>
+    Promise.all([0, 1].map(() => api(site, quotePath, { method: "POST", idempotencyKey: quoteKey, body: quoteBody, fetchImpl }))));
   const quote = simultaneousQuotes[0];
   assert(simultaneousQuotes.every((response) => response.status === 201 && response.data.data?.quote_id === quote.data.data?.quote_id),
     "Concurrent same-key quote requests did not share one completed result.");
@@ -430,8 +453,12 @@ async function verifyPublicSingleTicketCheckout(site) {
 
   const orderBody = { quote_id: quote.data.data.quote_id, buyer: { name: "Ada Lovelace", email: "Ada@example.test" } };
   const orderKey = randomUUID();
-  const simultaneousOrders = await Promise.all([0, 1].map(() => api(site, "/v1/public/orders", { method: "POST", idempotencyKey: orderKey, body: orderBody })));
+  const simultaneousOrders = await withCheckoutReader(site, null, fetchImpl =>
+    Promise.all([0, 1].map(() => api(site, "/v1/public/orders", { method: "POST", idempotencyKey: orderKey, body: orderBody, fetchImpl }))));
   const order = simultaneousOrders[0];
+  assert(simultaneousOrders.filter(r => r.data.idempotency_replayed === false).length === 1
+    && simultaneousOrders.filter(r => r.data.idempotency_replayed === true).length === 1
+    && order.data.data?.event_id === event.event_id, "Concurrent Order freshness or Event identity mismatch.");
   assert(simultaneousOrders.every((response) => response.status === 201 && response.data.data?.order_id === order.data.data?.order_id),
     "Concurrent same-key Order requests did not share one completed result.");
   assert(order.status === 201, "Creating an unpaid Order and Reservation failed: " + JSON.stringify(order.data));
@@ -441,6 +468,9 @@ async function verifyPublicSingleTicketCheckout(site) {
   assert(order.data.data.pricing.total.amount === 2805 && order.data.data.pricing.buyer_fees[0]?.amount === 100
     && order.data.data.pricing.platform_fee.amount === 251,
     "The Order did not retain its accepted pricing and Organization platform-fee snapshot.");
+  const orderList = await api(site, `/v1/admin/events/${event.event_id}/orders?limit=1`);
+  assert(orderList.status === 200 && orderList.data.data[0]?.order_id === order.data.data.order_id,
+    "The new Order was missing from the staff list.");
   const orderRetry = await api(site, "/v1/public/orders", { method: "POST", idempotencyKey: orderKey, body: orderBody });
   assert(orderRetry.status === 201 && orderRetry.data.data.order_id === order.data.data.order_id
     && orderRetry.data.data.order_token === order.data.data.order_token,
@@ -710,7 +740,8 @@ async function verifyPublicPaymentAttemptLifecycle(site) {
   const replay = await api(site, `/v1/admin/orders/${order.data.data.order_id}/payment-attempts`, {
     method: "POST", idempotencyKey: firstKey, body: { actor },
   });
-  assert(replay.status === 201 && replay.data.data.attempt_id === firstAttempt.data.data.attempt_id,
+  assert(firstAttempt.data.idempotency_replayed === false && replay.data.idempotency_replayed === true
+    && replay.status === 201 && replay.data.data.attempt_id === firstAttempt.data.data.attempt_id,
     "Replaying an attempt-creation key created another provider attempt.");
 
   const attemptId = firstAttempt.data.data.attempt_id;

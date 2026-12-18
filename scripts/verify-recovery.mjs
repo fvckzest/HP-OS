@@ -229,16 +229,14 @@ async function seedFixture(site) {
       const quantity = 1;
       const acceptedQuote = {
         quote_id: quoteId,
-        event_id: event.eventId,
-        offering_id: event.offeringId,
         quantity,
-        currency: "USD",
-        unit_price: 1000,
-        subtotal: 1000,
+        unit_price: { amount: 1000, currency: "USD" },
+        subtotal: { amount: 1000, currency: "USD" },
         buyer_fees: [],
-        tax_total: 0,
-        total: 1000,
-        platform_fee: { basis_points: 1000, amount: 100 },
+        tax_total: { amount: 0, currency: "USD" },
+        total: { amount: 1000, currency: "USD" },
+        platform_fee: { amount: 100, currency: "USD" },
+        platform_fee_basis_points: 1000,
       };
       const paid = options.paymentStatus === "paid";
       const attemptStatus = options.attemptStatus ?? (paid ? "closed" : "open");

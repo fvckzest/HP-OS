@@ -2,6 +2,12 @@
 
 HP-OS is a shared operations engine for LMNL-built websites. Its current work covers Events and ticketing.
 
+## Make a first request
+
+1. Start the local API with the setup below. Use a test Site key on the server.
+2. Set `HPOS_SITE_API_KEY` in the shell. Run `pnpm sdk:build` and `node examples/first-request.mjs`. The example lists up to five current Events. An empty list is a successful response.
+3. Import [OpenAPI 3.1](public/openapi.json) into your API tool. The local API serves it at [openapi.json](http://127.0.0.1:3000/openapi.json). See the [API reference](https://app.notion.com/p/42e13b64432b81d5bdf2d24d3fbeca3c) for the TypeScript client, retries and pagination.
+
 ## Find a guide
 
 | Need | Source |
@@ -70,9 +76,16 @@ Before `pnpm test`, stop the development app with Ctrl+C. Keep the local databas
 | Are Ticket numbers correct? | `pnpm verify:ticket-numbers` |
 | Are fee reports and past connections correct? | `pnpm verify:fees`, `pnpm verify:historical-connections` |
 | Can jobs and recovery resume? | `pnpm verify:notifications`, `pnpm verify:recovery` |
+| How many database calls does a notification claim use? | `pnpm benchmark:claims` |
+| Does the local scheduler stop at its limits? | `node --test scripts/process-backlog.test.mjs` |
 | Are private purchases restricted? | `pnpm verify:private-access` |
 | Are requests and errors handled correctly? | `pnpm verify:http-request`, `pnpm verify:diagnostics` |
+| Do the generated files match the API and pass client tests? | `pnpm api:check` |
+| Do the HTTP responses match the contract? | `pnpm verify:contract` on a disposable local database |
+| Is the local database available and is work pending? | `pnpm health:local` |
 | Do types and the build pass? | `pnpm typecheck`, `pnpm build` |
+
+After a contract change, run `pnpm api:generate` and review the generated specification and client together. The HTTP suites start their own servers and exercise recovery across Sites. Use a disposable database. Ticket numbers can advance during tests.
 
 Run `node --test scripts/local-network.test.mjs` to check port bindings and the benchmark database restriction without a running stack.
 
@@ -94,6 +107,8 @@ Run `node --test scripts/local-network.test.mjs` to check port bindings and the 
 `pnpm verify:diagnostics` starts short-lived local Next.js servers and invokes the actual `/v1` and scheduled routes to check response/log correlation, redaction, and the `500` versus `503` failure contract. `pnpm typecheck` checks TypeScript; `pnpm build` creates the production build. These local commands do not prove LMNL, provider, email, Wallet/device, hosted, or cutover behavior; see the [local recovery and private-access evidence](https://app.notion.com/p/42e13b64432b8133b78be9c97d2bd52c).
 
 </details>
+
+`pnpm benchmark:claims` measures local claims of 1, 10, 50 and 100 synthetic jobs. It rolls back the test data. See [Research](https://app.notion.com/p/42e13b64432b8117863be525b29eaa4f) for the test conditions and results.
 
 `pnpm benchmark:events` requires the default local database and consumes global Ticket numbers even after cleanup. It measures the supported 1,000 paid Order and 8,000 issued Ticket Event fan-out target, including mutation duration, the harness-held Event-lock interval, checkout and claim overlap, rollback, retries, and job counts. It uses synthetic local data and removes its fixture after the run.
 

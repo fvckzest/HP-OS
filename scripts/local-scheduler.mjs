@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { processBacklog } from "./process-backlog.mjs";
+
 const origin = process.env.HPOS_LOCAL_WORKER_ORIGIN ?? "http://127.0.0.1:3000";
 const intervalMs = Number(process.env.HPOS_LOCAL_WORKER_INTERVAL_MS ?? 60_000);
 
@@ -27,37 +30,33 @@ process.once("SIGTERM", () => stopping.abort());
 
 console.log(`Polling the local HP-OS processing endpoint at ${endpoint.origin} every ${intervalMs} ms. Stop with Ctrl-C.`);
 
+async function processBatch() {
+  const response = await fetch(endpoint, {
+    method: "GET",
+    headers: process.env.CRON_SECRET ? { Authorization: `Bearer ${process.env.CRON_SECRET}` } : {},
+    signal: AbortSignal.any([stopping.signal, AbortSignal.timeout(30_000)]),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Processing returned HTTP ${response.status}.`);
+  }
+  const { data } = await response.json();
+  console.log(`${data.started_at} recovered ${data.recovered_jobs} expired job(s), marked ${data.verification_required_attempts} payment attempt(s) for verification, and released ${data.released_reservations} expired Reservation(s); more=${data.has_more}.`);
+  return data;
+}
+
 while (!stopping.signal.aborted) {
-  const startedAt = new Date();
   try {
-    const response = await fetch(endpoint, {
-      method: "GET",
-      headers: process.env.CRON_SECRET ? { Authorization: `Bearer ${process.env.CRON_SECRET}` } : {},
-      signal: AbortSignal.any([stopping.signal, AbortSignal.timeout(30_000)]),
-      cache: "no-store",
-    });
-    const body = await response.text();
-    if (!response.ok) {
-      console.error(`${startedAt.toISOString()} HTTP ${response.status}: ${body.slice(0, 500)}`);
-    } else {
-      const result = JSON.parse(body).data;
-      console.log(`${startedAt.toISOString()} recovered ${result.recovered_jobs} expired job(s), marked ${result.verification_required_attempts} payment attempt(s) for verification, and released ${result.released_reservations} expired Reservation(s); more=${result.has_more}.`);
-    }
+    await processBacklog(processBatch);
   } catch (error) {
     if (stopping.signal.aborted) break;
-    console.error(`${startedAt.toISOString()} ${error instanceof Error ? error.message : "The processing request failed."}`);
+    console.error(`${new Date().toISOString()} ${error instanceof Error ? error.message : "The processing request failed."}`);
   }
-
   try {
-    await new Promise((resolve) => {
-      const timeout = setTimeout(resolve, intervalMs);
-      stopping.signal.addEventListener("abort", () => {
-        clearTimeout(timeout);
-        resolve();
-      }, { once: true });
-    });
-  } catch {
-    break;
+    await delay(intervalMs, undefined, { signal: stopping.signal });
+  } catch (error) {
+    if (!stopping.signal.aborted) throw error;
   }
 }
 

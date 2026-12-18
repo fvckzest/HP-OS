@@ -51,8 +51,8 @@ function errorData(error: ApiOperationError) {
   return { code: error.code, message: error.message, details: error.details };
 }
 
-function responseFor(status: number, data: unknown): Response {
-  if (status < 400) return apiSuccess(data, status);
+function responseFor(status: number, data: unknown, replayed = false): Response {
+  if (status < 400) return apiSuccess(data, status, { idempotencyReplayed: replayed });
   if (!object(data) || typeof data.code !== "string" || typeof data.message !== "string") {
     return apiFailure(503, "service_unavailable", "The saved operation result is unavailable.", { retryAfter: 1 });
   }
@@ -110,7 +110,7 @@ export async function withApiIdempotency(
         throw new ApiOperationError(409, "idempotency_expired", "The replay window for this Idempotency-Key has expired; inspect the current record before taking another action.");
       }
       await client.query("commit");
-      return responseFor(record.response_status, record.response_data);
+      return responseFor(record.response_status, record.response_data, true);
     }
 
     await client.query("savepoint idempotent_operation");

@@ -230,7 +230,7 @@ async function seed() {
        select gen_random_uuid(), $1, ordered_orders.id, $2, $3,
               ((numbers.g - 1) % 8 + 1)::smallint, null,
               lpad(numbers.g::text, 32, '0'),
-              encode(digest(lpad(numbers.g::text, 32, '0'), 'sha256'), 'hex'),
+              encode(sha256(convert_to(lpad(numbers.g::text, 32, '0'), 'UTF8')), 'hex'),
               lpad((numbers.g + 10000)::text, 32, '0'),
               md5($1::text || '-issue127-qr-' || numbers.g) || md5($1::text || '-issue127-qr-hash-' || numbers.g)
        from generate_series(1, $4::integer) as numbers(g)

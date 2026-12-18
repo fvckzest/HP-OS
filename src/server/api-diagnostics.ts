@@ -1,3 +1,4 @@
+import { matchRoute } from "./v1-routes";
 import { randomUUID } from "node:crypto";
 
 export type ApiFailureCategory = "temporary_dependency" | "unexpected_application";
@@ -96,14 +97,10 @@ export function requestId(): string {
 }
 
 export function operationForV1(method: string, path: string[]): string {
-  const safePath = path.map((segment, index) => {
-    if (index === 2 && path[0] === "public" && ["orders", "tickets", "access-requests"].includes(path[1])) return ":token";
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(segment)) return ":id";
-    if (/^[A-Za-z0-9_-]{32,200}$/.test(segment)) return ":token";
-    if (!/^[A-Za-z0-9._~-]{1,40}$/.test(segment)) return ":value";
-    return segment;
-  });
-  return `${method.toUpperCase()} /v1${safePath.length ? `/${safePath.join("/")}` : ""}`;
+  const route = matchRoute(method.toUpperCase(), path);
+  if (!route) return "UNKNOWN /v1";
+  const template = route.template.replace(/\{[^}]+_token\}/g, ":token").replaceAll("{action}", ":action").replace(/\{[^}]+\}/g, ":id");
+  return `${route.method} /v1${template}`;
 }
 
 export interface ServerDiagnostic {

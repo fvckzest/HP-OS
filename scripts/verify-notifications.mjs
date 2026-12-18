@@ -16,6 +16,7 @@ const env = {
   NODE_ENV: "development",
   HPOS_DATABASE_URL: databaseUrl,
   CRON_SECRET: cronSecret,
+  HPOS_REQUEST_METRICS: process.env.HPOS_VERIFY_SDK === "1" ? "1" : "0",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 8, connectionTimeoutMillis: 2_000 });
@@ -295,21 +296,42 @@ async function verifyLegacyIdempotencyReplay(site) {
   assert(response.status === 200 && response.data.data.replay === "before-site-wide-namespace", "An in-flight notification idempotency key from before the Site-wide namespace migration did not replay.");
 }
 
+async function verifyDirectReclaim(site) {
+  const expired = await seedClaim(site.siteId, true);
+  const active = await seedClaim(site.siteId, false);
+  const seed = (claimId) => {
+    const ticketId = randomUUID();
+    return seedJob(site.siteId, "wallet_update", { ticket_id: ticketId, data_version: "1" }, { ticketId }, claimId);
+  };
+  await seed(active);
+  const oldId = await seed(expired);
+  const newId = await seed(null);
+  const request = { method: "POST", idempotencyKey: randomUUID(), body: { actor, kinds: ["wallet_update"], limit: 100 } };
+  const route = "/v1/admin/notification-jobs/claims";
+  const result = await api(site, route, request);
+  const jobs = result.data.data.jobs;
+  assert(jobs.length === 2 && jobs[0].job_id === oldId && jobs[1].job_id === newId, "Claim order or active lease isolation failed.");
+  assert(jobs[0].requires_verification && jobs[0].lease_fence === 2, "Direct reclaim did not protect an uncertain send.");
+  assert(!jobs[1].requires_verification && jobs[1].lease_fence === 1, "Verification leaked to a new job.");
+  const replay = await api(site, route, request);
+  assert(canonicalJson(replay.data.data) === canonicalJson(result.data.data), "Batch replay changed the claim.");
+}
+
 async function verifyConcurrentClaims(site) {
   const jobIds = [];
-  for (let index = 0; index < 2; index += 1) {
+  for (let index = 0; index < 100; index += 1) {
     const eventId = randomUUID();
     const orderId = randomUUID();
     jobIds.push(await seedJob(site.siteId, "tickets_ready", ticketPayload(eventId, orderId), { eventId, orderId }));
   }
-  const body = { limit: 1, kinds: ["tickets_ready"], actor };
+  const body = { limit: 50, kinds: ["tickets_ready"], actor };
   const claims = await Promise.all([
     api(site, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: randomUUID(), body }),
     api(site, "/v1/admin/notification-jobs/claims", { method: "POST", idempotencyKey: randomUUID(), body }),
   ]);
-  assert(claims.every((claim) => claim.status === 200 && claim.data.data.jobs.length === 1), "Concurrent workers did not claim distinct seeded jobs.");
-  const claimedIds = claims.map((claim) => claim.data.data.jobs[0].job_id);
-  assert(new Set(claimedIds).size === 2 && claimedIds.every((id) => jobIds.includes(id)), "Concurrent workers received duplicate or unexpected jobs.");
+  assert(claims.every((claim) => claim.status === 200 && claim.data.data.jobs.length === 50), "Concurrent workers did not claim distinct seeded jobs.");
+  const claimedIds = claims.flatMap((claim) => claim.data.data.jobs.map(job => job.job_id));
+  assert(new Set(claimedIds).size === jobIds.length && claimedIds.every((id) => jobIds.includes(id)), "Concurrent workers received duplicate or unexpected jobs.");
 }
 
 async function verifyBoundedAndOverlappingScheduler(site) {
@@ -359,8 +381,13 @@ async function main() {
     }
     const site = await createSiteFixture("Notification verification Site");
     const otherSite = await createSiteFixture("Notification isolation Site");
+    if (process.env.HPOS_VERIFY_SDK === "1") {
+      const { verifyClient } = await import("./api/live-sdk.mjs");
+      await verifyClient(origin, site.apiKey, () => app.output);
+    }
     await verifyLegacyIdempotencyReplay(site);
     await verifyNotificationApi(site, otherSite);
+    await verifyDirectReclaim(otherSite);
     await verifyConcurrentClaims(site);
     await verifyBoundedAndOverlappingScheduler(site);
     console.log("Notification API and scheduler verification passed against local PostgreSQL. Site reports were simulated; no provider was contacted.");

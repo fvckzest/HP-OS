@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { listLimit } from "./pagination";
+import { claimJobs } from "./notification-claims";
+import { JOB_SELECT, jobObject } from "./notification-projection";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import { getBusinessPool } from "./database";
 import { apiFailure, apiSuccess } from "./api-response";
@@ -177,9 +179,8 @@ async function listJobs(request: Request, site: AuthenticatedSite): Promise<Resp
   const eventId = url.searchParams.get("event_id");
   const orderId = url.searchParams.get("order_id");
   const requiresText = url.searchParams.get("requires_verification");
-  const limitText = url.searchParams.get("limit");
-  const limit = limitText === null ? 50 : Number(limitText);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return apiFailure(422, "validation_failed", "limit must be an integer from 1 to 100.", { details: [{ field: "limit", code: "out_of_range", message: "Choose from 1 to 100 jobs." }] });
+  const limit = listLimit(url.searchParams.get("limit"));
+  if (limit instanceof Response) return limit;
   if (status !== null && !["pending", "failed", "completed"].includes(status)) return apiFailure(422, "validation_failed", "status is not a supported notification state.", { details: [{ field: "status", code: "invalid_enum", message: "Use pending, failed, or completed." }] });
   if (kind !== null && !NOTIFICATION_KINDS.includes(kind as NotificationKind)) return apiFailure(422, "validation_failed", "kind is not a supported notification kind.", { details: [{ field: "kind", code: "invalid_enum", message: "Use one documented notification kind." }] });
   if (eventId !== null && !isUuid(eventId)) return apiFailure(422, "validation_failed", "event_id must be a UUID.", { details: [{ field: "event_id", code: "invalid_uuid", message: "Provide a UUID." }] });
@@ -208,11 +209,7 @@ async function listJobs(request: Request, site: AuthenticatedSite): Promise<Resp
     const hasNext = result.rows.length > limit;
     const rows = result.rows.slice(0, limit);
     const next = hasNext && rows.length ? encodeCursor(site.siteId, filters, limit, rows[rows.length - 1]) : null;
-    const rowsWithFreshApprovalState = await Promise.all(rows.map(async (row) => ({
-      row,
-      stale: !(await accessApprovalIsCurrent(getBusinessPool(), row)),
-    })));
-    return apiSuccess(rowsWithFreshApprovalState.map(({ row, stale }) => jobObject(row, stale)), 200, { nextCursor: next });
+    return apiSuccess(rows.map(row => jobObject(row)), 200, { nextCursor: next });
   } catch (error) { throw error; }
 }
 
@@ -232,210 +229,10 @@ function decodeCursor(value: string, siteId: string, filters: object, limit: num
   } catch { return null; }
 }
 
-const JOB_SELECT = `select j.id, j.site_id, j.kind, j.status, j.event_id, j.order_id, j.access_request_id, j.access_request_token_hash, j.ticket_id,
-       j.is_superseded, j.attempt_count, j.available_at, j.created_at,
-       to_char(j.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_cursor_time,
-       j.updated_at,
-       j.requires_verification, j.provider_message_reference, j.failure_class, j.payload, j.claim_id, j.lease_fence,
-       c.lease_expires_at,
-       (select coalesce(jsonb_agg(jsonb_build_object(
-          'claim_id', recent.claim_id, 'lease_fence', recent.lease_fence,
-          'attempt_number', recent.attempt_number, 'outcome', recent.outcome,
-          'provider_message_reference', recent.provider_message_reference,
-          'observed_at', recent.observed_at, 'error_code', recent.error_code,
-          'failure_class', recent.failure_class
-        ) order by recent.attempt_number desc, recent.id desc), '[]'::jsonb)
-        from (select a.id, a.claim_id, a.lease_fence, a.attempt_number, a.outcome, a.provider_message_reference, a.observed_at, a.error_code, a.failure_class
-              from hpos.notification_dispatch_attempts a where a.site_id = j.site_id and a.job_id = j.id
-              order by a.attempt_number desc, a.id desc limit 50) recent) as dispatch_attempts,
-       (select coalesce(jsonb_agg(jsonb_build_object(
-          'provider_message_reference', recent.provider_message_reference,
-          'provider_event_reference', recent.provider_event_reference,
-          'outcome', recent.outcome, 'observed_at', recent.observed_at
-        ) order by recent.observed_at desc, recent.id desc), '[]'::jsonb)
-        from (select d.id, d.provider_message_reference, d.provider_event_reference, d.outcome, d.observed_at
-              from hpos.notification_delivery_events d where d.site_id = j.site_id and d.job_id = j.id
-              order by d.observed_at desc, d.id desc limit 50) recent) as delivery_reports,
-       (select d.outcome from hpos.notification_delivery_events d
-        where d.site_id = j.site_id and d.job_id = j.id
-        order by d.observed_at desc, d.id desc limit 1) as delivery_status
-     from hpos.notification_jobs j
-     left join hpos.notification_claims c on c.id = j.claim_id and c.site_id = j.site_id`;
-
-async function accessApprovalIsCurrent(client: Pool | PoolClient, row: Pick<NotificationJobRow, "kind" | "site_id" | "event_id" | "access_request_id" | "access_request_token_hash">): Promise<boolean> {
-  if (row.kind !== "access_approved") return true;
-  if (!row.event_id || !row.access_request_id || !row.access_request_token_hash) return false;
-  const result = await client.query<{ current: boolean }>(
-    `select exists (
-       select 1
-       from hpos.access_requests request_row
-       join hpos.access_request_approval_tokens token
-         on token.access_request_id = request_row.id and token.site_id = request_row.site_id
-       join hpos.events event_row
-         on event_row.id = request_row.event_id and event_row.site_id = request_row.site_id
-       where request_row.site_id = $1 and request_row.id = $2 and request_row.event_id = $3
-         and request_row.status = 'approved'
-         and token.token_hash = $4 and token.revoked_at is null
-         and event_row.publication_status = 'published'
-         and event_row.visibility = 'private'
-         and event_row.is_canceled = false and event_row.is_archived = false
-     ) as current`,
-    [row.site_id, row.access_request_id, row.event_id, row.access_request_token_hash],
-  );
-  return result.rows[0]?.current ?? false;
-}
-
 async function readJob(client: Pool | PoolClient, siteId: string, jobId: string): Promise<Record<string, unknown> | null> {
   const result = await client.query<NotificationJobRow & QueryResultRow>(`${JOB_SELECT} where j.site_id = $1 and j.id = $2`, [siteId, jobId]);
   const row = result.rows[0];
-  if (!row) return null;
-  const stale = !(await accessApprovalIsCurrent(client, row));
-  return jobObject(row, stale);
-}
-function jobObject(row: NotificationJobRow & QueryResultRow, forceSuperseded = false): Record<string, unknown> {
-  return {
-    job_id: row.id,
-    kind: row.kind,
-    status: row.status,
-    event_id: row.event_id,
-    order_id: row.order_id,
-    access_request_id: row.access_request_id,
-    ticket_id: row.ticket_id,
-    is_superseded: row.is_superseded || forceSuperseded,
-    attempt_count: row.attempt_count,
-    available_at: row.available_at,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-    requires_verification: row.requires_verification,
-    provider_message_reference: row.provider_message_reference,
-    failure_class: row.failure_class,
-    payload: row.payload,
-    claim_id: row.claim_id,
-    lease_expires_at: row.lease_expires_at,
-    lease_fence: Number(row.lease_fence),
-    dispatch_attempts: (row as NotificationJobRow & { dispatch_attempts?: unknown[] }).dispatch_attempts ?? [],
-    delivery_status: (row as NotificationJobRow & { delivery_status?: string | null }).delivery_status ?? null,
-    delivery_reports: (row as NotificationJobRow & { delivery_reports?: unknown[] }).delivery_reports ?? [],
-  };
-}
-
-async function claimJobs(client: PoolClient, siteId: string, limit: number, kinds: NotificationKind[] | null, actor: Actor): Promise<IdempotentResult> {
-  const candidates = await client.query<{ id: string; event_id: string | null; access_request_id: string | null }>(
-    `select j.id, j.event_id, j.access_request_id
-     from hpos.notification_jobs j
-     left join hpos.notification_claims c on c.id = j.claim_id and c.site_id = j.site_id
-     where j.site_id = $1 and j.status = 'pending' and j.is_superseded = false
-       and j.available_at <= clock_timestamp()
-       and (j.claim_id is null or c.id is null or c.closed_at is not null or c.lease_expires_at <= clock_timestamp())
-       and ($2::text[] is null or j.kind = any($2::text[]))
-     order by j.available_at, j.created_at, j.id
-     limit $3`,
-    [siteId, kinds, Math.max(limit * 2, limit)],
-  );
-
-  const picked: Array<{ id: string; expiredLease: boolean; verificationOnly: boolean }> = [];
-  for (const candidate of candidates.rows) {
-    if (picked.length >= limit) break;
-    if (candidate.access_request_id) {
-      // Decision actions use the same advisory lock before locking Event,
-      // request, and job rows. This prevents a withdrawal from racing a
-      // worker claim while keeping lock order deterministic.
-      await client.query(`select pg_advisory_xact_lock(hashtextextended($1, 0))`, [`access-request:${siteId}:${candidate.access_request_id}`]);
-      if (candidate.event_id) {
-        await client.query(
-          `select e.id from hpos.events e join hpos.ticket_offerings o on o.id = e.ticket_offering_id and o.event_id = e.id and o.site_id = e.site_id
-           where e.site_id = $1 and e.id = $2 for update of e, o`,
-          [siteId, candidate.event_id],
-        );
-      }
-      const requestCurrent = await client.query<{ status: string; event_id: string; token_hash: string | null; event_active: boolean }>(
-        `select request_row.status, request_row.event_id, token.token_hash,
-                (event_row.publication_status = 'published' and event_row.visibility = 'private'
-                 and event_row.is_canceled = false and event_row.is_archived = false) as event_active
-         from hpos.access_requests request_row
-         left join hpos.access_request_approval_tokens token
-           on token.site_id = request_row.site_id and token.access_request_id = request_row.id and token.revoked_at is null
-         join hpos.events event_row on event_row.site_id = request_row.site_id and event_row.id = request_row.event_id
-         where request_row.site_id = $1 and request_row.id = $2
-         for update of request_row`,
-        [siteId, candidate.access_request_id],
-      );
-      const job = await client.query<{ id: string; claim_id: string | null; lease_expires_at: Date | null; closed_at: Date | null; attempt_count: number; requires_verification: boolean; access_request_token_hash: string | null }>(
-        `select j.id, j.claim_id, c.lease_expires_at, c.closed_at, j.attempt_count, j.requires_verification, j.access_request_token_hash
-         from hpos.notification_jobs j
-         left join hpos.notification_claims c on c.id = j.claim_id and c.site_id = j.site_id
-         where j.site_id = $1 and j.id = $2 and j.status = 'pending' and j.is_superseded = false
-           and j.available_at <= clock_timestamp()
-           and (j.claim_id is null or c.id is null or c.closed_at is not null or c.lease_expires_at <= clock_timestamp())
-         for update of j skip locked`,
-        [siteId, candidate.id],
-      );
-      const current = requestCurrent.rows[0];
-      const lockedJob = job.rows[0];
-      if (!lockedJob) continue;
-      const tokenMatches = Boolean(current && current.status === "approved" && current.event_active && current.event_id === candidate.event_id && current.token_hash && lockedJob.access_request_token_hash === current.token_hash);
-      if (!tokenMatches) {
-        // A job with no dispatch attempt is safe to discard. If a provider
-        // outcome may already be unknown, retain the row for a verification-
-        // only claim. The response marks it superseded so a worker cannot
-        // resend the old token, while the active claim still accepts a
-        // completed, failed, or unknown reconciliation report.
-        if (lockedJob.attempt_count === 0 && !lockedJob.requires_verification && !lockedJob.claim_id) {
-          await client.query(`update hpos.notification_jobs set is_superseded = true, claim_id = null, updated_at = clock_timestamp() where site_id = $1 and id = $2`, [siteId, candidate.id]);
-          continue;
-        }
-        picked.push({
-          id: lockedJob.id,
-          expiredLease: Boolean(lockedJob.claim_id && (lockedJob.closed_at || (lockedJob.lease_expires_at && lockedJob.lease_expires_at <= new Date()))),
-          verificationOnly: true,
-        });
-        continue;
-      }
-      picked.push({
-        id: lockedJob.id,
-        expiredLease: Boolean(lockedJob.claim_id && (lockedJob.closed_at || (lockedJob.lease_expires_at && lockedJob.lease_expires_at <= new Date()))),
-        verificationOnly: false,
-      });
-      continue;
-    }
-    const job = await client.query<{ id: string; claim_id: string | null; lease_expires_at: Date | null; closed_at: Date | null }>(
-      `select j.id, j.claim_id, c.lease_expires_at, c.closed_at
-       from hpos.notification_jobs j
-       left join hpos.notification_claims c on c.id = j.claim_id and c.site_id = j.site_id
-       where j.site_id = $1 and j.id = $2 and j.status = 'pending' and j.is_superseded = false
-         and j.available_at <= clock_timestamp()
-         and (j.claim_id is null or c.id is null or c.closed_at is not null or c.lease_expires_at <= clock_timestamp())
-       for update of j skip locked`,
-      [siteId, candidate.id],
-    );
-    const row = job.rows[0];
-    if (row) picked.push({
-      id: row.id,
-      expiredLease: Boolean(row.claim_id && (row.closed_at || (row.lease_expires_at && row.lease_expires_at <= new Date()))),
-      verificationOnly: false,
-    });
-  }
-  if (picked.length === 0) return { status: 200, data: { claim_id: null, lease_expires_at: null, jobs: [] } };
-
-  const claimId = randomUUID();
-  const claim = await client.query<{ lease_expires_at: Date }>(
-    `insert into hpos.notification_claims (id, site_id, lease_expires_at, created_actor_type, created_actor_reference)
-     values ($1, $2, clock_timestamp() + interval '5 minutes', $3, $4) returning lease_expires_at`,
-    [claimId, siteId, actor.type, actor.reference],
-  );
-  for (const row of picked) {
-    await client.query(
-      `update hpos.notification_jobs set claim_id = $3,
-         lease_fence = lease_fence + 1,
-         requires_verification = requires_verification or $4 or $5,
-         updated_at = clock_timestamp()
-       where id = $1 and site_id = $2 and status = 'pending' and is_superseded = false`,
-      [row.id, siteId, claimId, row.expiredLease, row.verificationOnly],
-    );
-  }
-  const jobs = await client.query<NotificationJobRow & QueryResultRow>(`${JOB_SELECT} where j.site_id = $1 and j.claim_id = $2 order by j.available_at, j.created_at, j.id`, [siteId, claimId]);
-  const verificationOnly = new Set(picked.filter((row) => row.verificationOnly).map((row) => row.id));
-  return { status: 200, data: { claim_id: claimId, lease_expires_at: claim.rows[0].lease_expires_at, jobs: jobs.rows.map((row) => jobObject(row, verificationOnly.has(row.id))) } };
+  return row ? jobObject(row) : null;
 }
 
 async function renewClaim(client: PoolClient, siteId: string, claimId: string, actor: Actor): Promise<IdempotentResult> {

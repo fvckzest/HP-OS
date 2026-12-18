@@ -62,7 +62,7 @@ function walletDataVersionSql(): string {
     ',"used":' || ${scalar("admission.id is not null")} ||
     ',"voided":' || ${scalar("event_row.is_canceled or order_row.refund_status = 'full'")} || '}'
   )`;
-  return `rtrim(replace(replace(encode(digest(${json}, 'sha256'), 'base64'), '+', '-'), '/', '_'), '=')`;
+  return `rtrim(replace(replace(encode(sha256(convert_to(${json}, 'UTF8')), 'base64'), '+', '-'), '/', '_'), '=')`;
 }
 
 interface WalletDataRow extends QueryResultRow {

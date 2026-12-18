@@ -1,3 +1,4 @@
+import { listLimit } from "./pagination";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { apiFailure, apiSuccess } from "./api-response";
@@ -198,9 +199,8 @@ async function listAccessRequests(request: Request, site: AuthenticatedSite, eve
   const url = new URL(request.url);
   const allowed = new Set(["limit", "cursor", "status", "email"]);
   for (const key of url.searchParams.keys()) if (!allowed.has(key)) return fieldError(key, "unknown_filter", "Remove the unsupported Access Request list parameter.");
-  const limitText = url.searchParams.get("limit");
-  const limit = limitText === null ? 50 : Number(limitText);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return fieldError("limit", "out_of_range", "limit must be an integer from 1 to 100.");
+  const limit = listLimit(url.searchParams.get("limit"));
+  if (limit instanceof Response) return limit;
   const status = url.searchParams.get("status");
   if (status !== null && !["pending", "approved", "rejected"].includes(status)) return fieldError("status", "unsupported_value", "status must be pending, approved, or rejected.");
   const email = url.searchParams.get("email");

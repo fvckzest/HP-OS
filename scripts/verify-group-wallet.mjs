@@ -9,7 +9,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.HPOS_VERIFY_GROUP_WALLET_PORT ?? 3286);
 const origin = `http://127.0.0.1:${port}`;
 const databaseUrl = process.env.HPOS_DATABASE_URL ?? "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
-const env = { ...process.env, NODE_ENV: "development", HPOS_DATABASE_URL: databaseUrl, NEXT_TELEMETRY_DISABLED: "1" };
+const cronSecret = randomUUID();
+const env = { ...process.env, CRON_SECRET: cronSecret, NODE_ENV: "development", HPOS_DATABASE_URL: databaseUrl, NEXT_TELEMETRY_DISABLED: "1" };
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 8, connectionTimeoutMillis: 2_000 });
 const organizationIds = [];
 const siteIds = [];
@@ -45,7 +46,7 @@ function assertPortIsFree() {
   });
 }
 
-function startApp() {
+function startApp(quiet) {
   const nextBin = path.join(root, "node_modules/next/dist/bin/next");
   const child = spawn(process.execPath, [nextBin, "dev", "--hostname", "127.0.0.1", "--port", String(port)], {
     cwd: root,
@@ -57,7 +58,7 @@ function startApp() {
     stream.setEncoding("utf8");
     stream.on("data", (chunk) => {
       output = (output + chunk).slice(-6_000);
-      process.stdout.write(chunk);
+      if (!quiet) process.stdout.write(chunk);
     });
   }
   return { child, get output() { return output; } };
@@ -442,7 +443,8 @@ async function verifyGroupOrder(site, otherSite) {
     api(site, `/v1/admin/payment-attempts/${payment.attempt.attempt_id}/payment-reports`, { method: "POST", idempotencyKey: randomUUID(), body: paid.body }),
     api(site, `/v1/admin/payment-attempts/${payment.attempt.attempt_id}/payment-reports`, { method: "POST", idempotencyKey: paid.idempotencyKey, body: paid.body }),
   ]);
-  const recoveredRuns = await Promise.all([fetch(`${origin}/api/cron/process`), fetch(`${origin}/api/cron/process`)]);
+  const recover = () => fetch(`${origin}/api/cron/process`, { headers: { Authorization: `Bearer ${cronSecret}` } });
+  const recoveredRuns = await Promise.all([recover(), recover()]);
   assert(duplicateReports.every((response) => response.status === 200 || response.status === 201), "A duplicate payment report did not replay safely.");
   assert(recoveredRuns.every((response) => response.status === 200), "Overlapping local recovery runs did not complete successfully.");
   const buyer = await api(site, `/v1/public/orders/${group.order.order_token}`);
@@ -977,26 +979,15 @@ async function verifyLargeRecovery(site) {
   assert(last.data.data.order_id === links[399].order_id, "Recovery token did not resolve to the correct Order.");
 }
 
-async function main() {
+async function withServer(run, quiet = false) {
   assert(Number.isInteger(port) && port >= 3000 && port <= 3999, "HPOS_VERIFY_GROUP_WALLET_PORT must be from 3000 to 3999.");
   assert(databaseUrl === "postgresql://postgres:postgres@127.0.0.1:54322/postgres", "Group and Wallet verification requires the dedicated local test database.");
   await assertPortIsFree();
-  app = startApp();
+  app = startApp(quiet);
   let runError;
   try {
     await waitForReady(app);
-    const site = createSiteFixture("Issue #125 primary verification Site");
-    const otherSite = createSiteFixture("Issue #125 isolation verification Site");
-    await verifyConcurrentTicketNumbers([site, otherSite]);
-    await verifyGroupOrder(site, otherSite);
-    await verifyCancellation(site);
-    await verifyCapacityRace(site);
-    await verifyPrivateCheckout(site);
-    await verifyClockOnlySales(site);
-    const auditSite = createSiteFixture("Ticketing regression Site");
-    await verifyReplacementHold(auditSite);
-    await verifyNotificationText(auditSite);
-    await verifyLargeRecovery(auditSite);
+    await run();
   } catch (error) {
     runError = error;
   }
@@ -1020,10 +1011,47 @@ async function main() {
   if (runError) throw runError;
   if (teardownErrors.length === 1) throw teardownErrors[0];
   if (teardownErrors.length > 1) throw new AggregateError(teardownErrors, "Issue #125 teardown failed.");
+}
+
+// Test-only entry point for Site clients. Use a disposable database without delivery workers.
+export async function withCheckoutFixture(verify) {
+  if (process.env.HPOS_DISPOSABLE_TEST !== "1") throw new Error("Confirm the disposable HP-OS database.");
+  await withServer(async () => {
+    const site = createSiteFixture("Site client regression");
+    const event = await createPublishedEvent(site, { title: "Disposable checkout", capacity: 2 });
+    await verify({
+      origin, apiKey: site.apiKey, eventId: event.event_id,
+      async expireQuote(quoteId) {
+        const result = await pool.query(
+          `update hpos.public_quotes set created_at = clock_timestamp() - interval '11 minutes',
+            expires_at = clock_timestamp() - interval '1 second' where id = $1 and site_id = $2`,
+          [quoteId, site.siteId],
+        );
+        assert(result.rowCount === 1, "Missing test quote.");
+      },
+    });
+  }, true);
+}
+
+async function main() {
+  await withServer(async () => {
+    const site = createSiteFixture("Issue #125 primary verification Site");
+    const otherSite = createSiteFixture("Issue #125 isolation verification Site");
+    await verifyConcurrentTicketNumbers([site, otherSite]);
+    await verifyGroupOrder(site, otherSite);
+    await verifyCancellation(site);
+    await verifyCapacityRace(site);
+    await verifyPrivateCheckout(site);
+    await verifyClockOnlySales(site);
+    const auditSite = createSiteFixture("Ticketing regression Site");
+    await verifyReplacementHold(auditSite);
+    await verifyNotificationText(auditSite);
+    await verifyLargeRecovery(auditSite);
+  });
   console.log("Issue #125 local regression verification passed: public quantities 1/2/8 and boundary rejection, scaled accepted pricing and Reservations, atomic interrupted and duplicate-safe group issuance, independent Ticket pages and one-time Admissions, last-capacity concurrency, private one-Ticket checkout, Site-isolated Wallet reads, stable QR and Event data, Admission/cancellation/archival/full-refund Wallet versions, and exclusion of partial-refund, email-correction, and clock-only Wallet work. Provider, email, Wallet signing/device, hosted, LMNL, and cutover behavior remain outside this evidence.");
 }
 
-main().catch((error) => {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => {
   console.error(error instanceof Error ? (error.stack ?? error.message) : "Group and Wallet verification failed.");
   process.exitCode = 1;
 });
