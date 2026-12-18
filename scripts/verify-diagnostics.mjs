@@ -85,7 +85,7 @@ async function waitForServer(baseUrl, child, getOutput) {
 }
 
 async function withNextServer(databaseUrl, callback) {
-  const port = 3400 + Math.floor(Math.random() * 400);
+  const port = 20000 + Math.floor(Math.random() * 10000);
   const baseUrl = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--hostname", "127.0.0.1", "--port", String(port)], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
@@ -179,7 +179,7 @@ await withNextServer(transientDatabaseUrl, async (baseUrl, getOutput) => {
   assert.match(getOutput(), /"run_id":"[0-9a-f-]{36}"/);
 });
 
-await withNextServer("not-a-valid-postgres-url", async (baseUrl, getOutput) => {
+await withNextServer("postgresql://[invalid", async (baseUrl, getOutput) => {
   const apiFailureResult = await fetchJson(baseUrl, "/v1/admin/payment-configuration", {
     headers: { authorization: `Bearer ${siteApiKey()}` },
   });
