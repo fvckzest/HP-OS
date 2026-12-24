@@ -14,17 +14,14 @@ type PaymentOutcome = "not_started" | "processing" | "paid" | "failed" | "cancel
 type ClosureOutcome = "not_started" | "failed" | "canceled";
 type Actor = { type: "user" | "system"; reference: string };
 
-interface ConnectionRow extends QueryResultRow {
+interface ConnectionRow {
   id: string;
-  organization_id: string;
   provider: "square" | "stripe";
   environment: "test" | "live";
   account_reference: string;
   location_reference: string | null;
   account_eligibility_status: "pending_validation" | "eligible" | "ineligible";
   platform_fee_eligibility_status: "pending_validation" | "eligible" | "ineligible";
-  eligibility_validated_at: Date | null;
-  eligibility_evidence_reference: string | null;
 }
 
 export interface AttemptRow extends QueryResultRow {
@@ -324,30 +321,31 @@ async function createAttempt(client: PoolClient, site: AuthenticatedSite, orderI
     reject(503, "payment_configuration_unavailable", "The Order has no verified payment connection.");
   }
 
-  const reservationResult = await client.query<{ id: string; status: AttemptRow["reservation_status"] }>(
-    `select id, status from hpos.reservations where order_id = $1 and site_id = $2 for update`,
-    [order.id, site.siteId],
+  // Lock the held Reservation before its connection. The lateral query depends
+  // on the locked row, so a missing hold still gets the checkout_ended error.
+  const reservationResult = await client.query<{ id: string; connection: ConnectionRow | null }>(
+    `with held as materialized (
+       select id, site_id from hpos.reservations
+       where order_id = $1 and site_id = $2 and status = 'held' for update
+     )
+     select held.id, to_jsonb(eligible) as connection
+     from held left join lateral (
+       select c.id, c.provider, c.environment, c.account_reference, c.location_reference,
+              c.account_eligibility_status, c.platform_fee_eligibility_status
+       from hpos.payment_connections c
+       join hpos.sites site on site.organization_id = c.organization_id
+       where site.id = held.site_id and c.id = $3
+         and exists (
+           select 1 from hpos.site_payment_connection_assignments assignment
+           where assignment.site_id = site.id and assignment.connection_id = c.id
+         )
+       for update of c
+     ) eligible on true`,
+    [order.id, site.siteId, order.payment_connection_id],
   );
   const reservation = reservationResult.rows[0];
-  if (!reservation || reservation.status !== "held") reject(409, "checkout_ended", "The Order no longer holds Ticket capacity.");
-
-  const connectionResult = await client.query<ConnectionRow>(
-    `select connection.id, connection.organization_id, connection.provider, connection.environment,
-            connection.account_reference, connection.location_reference,
-            connection.account_eligibility_status, connection.platform_fee_eligibility_status,
-            connection.eligibility_validated_at, connection.eligibility_evidence_reference
-     from hpos.payment_connections connection
-     join hpos.sites site on site.organization_id = connection.organization_id
-     where site.id = $1 and connection.id = $2
-       and exists (
-         select 1 from hpos.site_payment_connection_assignments assignment
-         where assignment.site_id = site.id
-           and assignment.connection_id = connection.id
-       )
-     for update of connection`,
-    [site.siteId, order.payment_connection_id],
-  );
-  const connection = connectionResult.rows[0];
+  if (!reservation) reject(409, "checkout_ended", "The Order no longer holds Ticket capacity.");
+  const connection = reservation.connection;
   if (!connection
     || connection.account_eligibility_status !== "eligible"
     || (connection.platform_fee_eligibility_status !== "eligible"
@@ -403,18 +401,28 @@ async function createAttempt(client: PoolClient, site: AuthenticatedSite, orderI
   return { status: 201, data: paymentAttemptData(inserted.rows[0]) };
 }
 
-async function lockAttempt(client: PoolClient, siteId: string, attemptId: string): Promise<AttemptRow> {
-  const result = await client.query<AttemptRow>(
-    `select attempt.*, order_row.checkout_status, order_row.checkout_expires_at,
-            order_row.payment_status, reservation.status as reservation_status,
-            event_row.is_canceled as event_is_canceled
-     from hpos.payment_attempts attempt
-     join hpos.orders order_row on order_row.id = attempt.order_id and order_row.site_id = attempt.site_id
-     join hpos.reservations reservation on reservation.order_id = order_row.id and reservation.site_id = order_row.site_id
-     join hpos.events event_row on event_row.id = order_row.event_id and event_row.site_id = order_row.site_id
-     where attempt.id = $1 and attempt.site_id = $2
-     for update of attempt, order_row, reservation`,
-    [attemptId, siteId],
+async function lockAttempt(client: PoolClient, siteId: string, attemptId: string, reference: string | null = null) {
+  // Read the clock only after acquiring all checkout locks. The unique index
+  // still arbitrates a concurrent registration from another Event.
+  const result = await client.query<AttemptRow & {
+    expired: boolean; same_site: boolean | null; same_attempt: boolean | null;
+  }>(
+    `with locked as materialized (
+       select attempt.*, order_row.checkout_status, order_row.checkout_expires_at,
+              order_row.payment_status, reservation.status as reservation_status,
+              event_row.is_canceled as event_is_canceled
+       from hpos.payment_attempts attempt
+       join hpos.orders order_row on order_row.id = attempt.order_id and order_row.site_id = attempt.site_id
+       join hpos.reservations reservation on reservation.order_id = order_row.id and reservation.site_id = order_row.site_id
+       join hpos.events event_row on event_row.id = order_row.event_id and event_row.site_id = order_row.site_id
+       where attempt.id = $1 and attempt.site_id = $2
+       for update of attempt, order_row, reservation
+     )
+     select locked.*, locked.checkout_expires_at <= clock_timestamp() as expired,
+            owner.site_id = locked.site_id as same_site, owner.id = locked.id as same_attempt
+     from locked left join hpos.payment_attempts owner
+       on owner.connection_id = locked.connection_id and owner.provider_checkout_reference = $3`,
+    [attemptId, siteId, reference],
   );
   const row = result.rows[0];
   if (!row) reject(404, "not_found", "The payment attempt is not available to this Site.");
@@ -477,7 +485,8 @@ async function registerCheckoutReference(
     reject(422, "validation_failed", "Provide a valid actor reference.", payload.error?.details ?? []);
   }
   await lockAttemptEvent(client, site.siteId, attemptId);
-  const attempt = await lockAttempt(client, site.siteId, attemptId);
+  const checkoutReference = typeof body.provider_checkout_reference === "string" ? body.provider_checkout_reference.trim() : "";
+  const attempt = await lockAttempt(client, site.siteId, attemptId, checkoutReference.length <= 500 ? checkoutReference : null);
   validateAttemptConnection(attempt, body.connection_id);
   if (attempt.checkout_status === "ended") {
     reject(409, "checkout_ended", "This checkout ended before its provider reference could be registered.");
@@ -488,18 +497,7 @@ async function registerCheckoutReference(
   if (attempt.checkout_status !== "awaiting_payment_result") {
     reject(409, "invalid_state", "The Order is not awaiting provider checkout setup.");
   }
-  const checkoutReference = typeof body.provider_checkout_reference === "string" ? body.provider_checkout_reference.trim() : "";
-  const checks = await client.query<{ expired: boolean; same_site: boolean | null; same_attempt: boolean | null }>(
-    `select o.checkout_expires_at <= clock_timestamp() as expired,
-            owner.site_id = o.site_id as same_site, owner.id = $5 as same_attempt
-     from hpos.orders o
-     left join hpos.payment_attempts owner
-       on owner.connection_id = $3 and owner.provider_checkout_reference = $4
-     where o.id = $1 and o.site_id = $2`,
-    [attempt.order_id, site.siteId, attempt.connection_id, checkoutReference.length <= 500 ? checkoutReference : null, attemptId],
-  );
-  const check = checks.rows[0];
-  if (!check || check.expired) {
+  if (attempt.expired) {
     reject(409, "checkout_expired", "This checkout expired before its provider reference could be registered.");
   }
   if (!checkoutReference || checkoutReference.length > 500) {
@@ -512,7 +510,7 @@ async function registerCheckoutReference(
       { field: "provider_can_take_payment", code: "must_be_true", message: "Confirm the checkout can take payment before registering its reference." },
     ]);
   }
-  if (check.same_attempt === false) rejectCheckoutReferenceConflict(check.same_site === true);
+  if (attempt.same_attempt === false) rejectCheckoutReferenceConflict(attempt.same_site === true);
   if (attempt.provider_checkout_reference && attempt.provider_checkout_reference !== checkoutReference) {
     reject(409, "provider_reference_conflict", "The payment attempt already has a different provider checkout reference.");
   }
@@ -650,12 +648,7 @@ async function reportSetupFailure(
   if (attempt.provider_checkout_reference === null && body.payment_outcome !== "not_started") {
     reject(409, "provider_reference_missing", "A payment outcome requires a recorded provider checkout reference.");
   }
-  const deadline = await client.query<{ expired: boolean }>(
-    `select checkout_expires_at <= clock_timestamp() as expired
-     from hpos.orders where id = $1 and site_id = $2`,
-    [attempt.order_id, site.siteId],
-  );
-  const expired = deadline.rows[0]?.expired || attempt.checkout_status === "expired" || attempt.checkout_status === "ended" || attempt.event_is_canceled;
+  const expired = attempt.expired || attempt.checkout_status === "expired" || attempt.checkout_status === "ended" || attempt.event_is_canceled;
   const nextCheckoutStatus = attempt.event_is_canceled ? "ended" : expired ? "expired" : "ended";
   const updated = await closeAttempt(client, site.siteId, attempt, body.payment_outcome, true, nextCheckoutStatus);
   return { status: 200, data: paymentAttemptData(updated) };
