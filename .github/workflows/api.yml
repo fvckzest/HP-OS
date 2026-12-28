@@ -20,7 +20,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: node --test scripts/local-network.test.mjs scripts/process-backlog.test.mjs
+      - run: node --test scripts/local-network.test.mjs scripts/process-backlog.test.mjs scripts/vercel-config.test.mjs
       - run: pnpm verify:http-request
       - run: pnpm verify:diagnostics
       - name: Start disposable PostgreSQL

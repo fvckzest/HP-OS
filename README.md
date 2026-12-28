@@ -121,6 +121,8 @@ Next.js manages `next-env.d.ts` and the `.next/` directory locally; both are exc
 
 The public HP-OS website lives in `web/` as a separate Next.js application. Run it locally with `pnpm --dir web dev` and open `http://127.0.0.1:3100`. For a separate deployment, set the deployment project root to `web/`. The HP-OS API remains in the repository root.
 
+Keep the website project free of API credentials and scheduled jobs. Only the separate API project uses [the recovery schedule](vercel.ts). Set `HPOS_DATABASE_URL` and `CRON_SECRET` there. Before release, verify that the API runs recovery every minute and that the website has no scheduled jobs. See [deployment preparation](https://app.notion.com/p/42d13b64432b81108de0efe098c392ad).
+
 The API and website have separate dependency lockfiles. After dependency changes, run `pnpm audit --prod` at the repository root and in `web/` to check each production dependency set.
 
 Application code lives in `src/`: `src/app/` contains Next.js pages and routes, and `src/server/` contains HP-OS server logic. The `@/` import alias points to `src/`. Operational commands and verification scripts live in `scripts/`; database configuration and migrations live in `supabase/`. During the documentation migration, `docs/` retains repository guidance that must be checked against Notion.
