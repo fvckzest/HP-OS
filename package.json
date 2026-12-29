@@ -10,6 +10,7 @@
     "local": "node scripts/start-local.mjs",
     "local:stop": "node scripts/stop-local.mjs",
     "worker:local": "node scripts/local-scheduler.mjs",
+    "sandbox:recovery": "node scripts/sandbox/recovery.mjs",
     "dev": "next dev --hostname 127.0.0.1 --port 3000",
     "operator": "node --experimental-strip-types scripts/operator.ts",
     "build": "next build",

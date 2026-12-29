@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { start } from "workflow/api";
 import { getBusinessPool } from "@/server/database";
 import { sandboxRecoveryAllowed } from "@/server/sandbox-recovery-config";
+import { sandboxRecoveryHealth, type RecoveryHealthRow } from "@/server/sandbox-recovery-health";
 import { sandboxRecovery } from "@/workflows/sandbox-recovery";
 
 export const runtime = "nodejs";
@@ -17,8 +18,10 @@ function authorized(request: Request) {
 export async function GET(request: Request) {
   if (!authorized(request)) return new Response(null, { status: 404 });
   try {
-    const result = await getBusinessPool().query("select enabled,run_id,heartbeat_at,last_success_at,last_backlog,last_result from hpos.sandbox_recovery_control where singleton=true");
-    return Response.json(result.rows[0] ?? {}, { headers: { "Cache-Control": "no-store" } });
+    const result = await getBusinessPool().query<RecoveryHealthRow>("select enabled,run_id,heartbeat_at,last_success_at,last_backlog,last_result,clock_timestamp() as checked_at from hpos.sandbox_recovery_control where singleton=true");
+    const row = result.rows[0];
+    if (!row) throw new Error("Sandbox recovery control unavailable");
+    return Response.json({ ...row, status: sandboxRecoveryHealth(row) }, { headers: { "Cache-Control": "no-store" } });
   } catch { return new Response(null, { status: 503, headers: { "Cache-Control": "no-store" } }); }
 }
 
@@ -29,9 +32,9 @@ export async function POST(request: Request) {
   try {
     client = await getBusinessPool().connect();
     await client.query("begin");
-    const state = await client.query<{ enabled: boolean; fresh: boolean }>("select enabled, heartbeat_at > clock_timestamp()-interval '45 minutes' as fresh from hpos.sandbox_recovery_control where singleton=true for update");
+    const state = await client.query<RecoveryHealthRow>("select enabled,heartbeat_at,last_success_at,last_backlog,last_result,clock_timestamp() as checked_at from hpos.sandbox_recovery_control where singleton=true for update");
     if (!state.rows[0]) throw new Error("Sandbox recovery control unavailable");
-    if (state.rows[0].enabled && state.rows[0].fresh) { await client.query("rollback"); return Response.json({ error: "already_running" }, { status: 409 }); }
+    if (!["stopped", "overdue"].includes(sandboxRecoveryHealth(state.rows[0]))) { await client.query("rollback"); return Response.json({ error: "already_running" }, { status: 409 }); }
     const generation = randomUUID();
     await client.query("update hpos.sandbox_recovery_control set generation=$1,enabled=true,heartbeat_at=clock_timestamp(),last_success_at=null,last_backlog=null,last_result='starting' where singleton=true", [generation]);
     const run = await start(sandboxRecovery, [generation, test]);
