@@ -40,7 +40,8 @@
     "next": "16.5.0",
     "pg": "8.23.0",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "workflow": "5.13.2"
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "^12.1.0",

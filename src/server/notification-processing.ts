@@ -4,7 +4,7 @@ import { apiFailureContract, classifyApiFailure, emitServerDiagnostic, requestId
 
 const MAX_PROCESS_BATCH = 50;
 
-export type ProcessingTrigger = "local_scheduler" | "vercel_cron";
+export type ProcessingTrigger = "local_scheduler" | "vercel_cron" | "vercel_workflow";
 export interface ProcessingResult {
   run_id: string;
   trigger: ProcessingTrigger;

@@ -1,2 +1,7 @@
 allowBuilds:
+  '@swc/core': false
+  cbor-extract: false
+  esbuild: false
   sharp: true
+overrides:
+  'minimatch@>=7 <11.0.10': 11.0.10

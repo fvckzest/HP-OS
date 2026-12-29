@@ -14,3 +14,4 @@ supabase/.temp/
 .DS_Store
 .vscode/
 sdk/dist/
+/.swc

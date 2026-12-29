@@ -4,7 +4,7 @@ import { getBusinessPool } from "./database";
 import { publicEventData } from "./event-projection";
 import { enqueueNotificationJob } from "./notification-queue";
 import {
-  IssuanceRow, MAX_ISSUANCE_BATCH, eventNotificationDetails, hashToken, readIssuanceRow,
+  type IssuanceRow, MAX_ISSUANCE_BATCH, eventNotificationDetails, hashToken, readIssuanceRow,
 } from "./ticketing-projections";
 
 async function addIssuanceIssue(
