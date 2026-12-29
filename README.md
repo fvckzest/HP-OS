@@ -37,7 +37,7 @@ Repository-wide, LMNL implementation and integration, hosted and external-provid
 
 Check `git status -sb` and `git log -1 --oneline`. Use `pnpm local` for the local stack. `pnpm dev` uses the configured database, which can be hosted. Check the database target before starting the app or `pnpm worker:local`. The scheduler calls the local app.
 
-First install Node.js 22.6 or later, pnpm 12.18.0, and a running Docker-compatible container service with a local Unix socket. The Supabase local stack uses Docker and must stay on the local machine.
+First install Node.js 22.6 or later and below 25, pnpm 12.18.0, and a running Docker-compatible container service with a local Unix socket. The Supabase local stack uses Docker and must stay on the local machine. The hosted API uses Node.js 24.
 
 For a Codex HP-OS worktree, set the project's setup script to `sh scripts/codex-setup.sh`. It installs the API and HP-OS website dependencies from their lockfiles and reports local ecosystem prerequisites. Leave the cleanup script empty: local database services and their persistent data may be shared with other work. The setup does not copy local environment files or change other repositories.
 
