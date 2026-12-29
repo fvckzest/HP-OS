@@ -5,8 +5,9 @@ import { parseEnv } from "node:util";
 // Fixed target: do not send the recovery secret to another deployment.
 const deployment = "hp-os-api-git-codex-hosted-sandbox-hobby-lmnl.vercel.app";
 const command = process.argv[2] ?? "status";
-if (!["status", "start", "stop"].includes(command) || process.argv.length > 3) {
-  console.error("Usage: pnpm sandbox:recovery [status|start|stop]");
+const check = process.argv[3] === "--check";
+if (!["status", "start", "stop"].includes(command) || (process.argv.length > 3 && (!check || command !== "status")) || process.argv.length > 4) {
+  console.error("Usage: pnpm sandbox:recovery [status [--check]|start|stop]");
   process.exit(1);
 }
 
@@ -64,7 +65,7 @@ if (command === "start" && status === 409) {
   console.log(`Last successful tick: ${data.last_success_at ?? "none"}`);
   console.log(`Checked at: ${data.checked_at}`);
   console.log("Status is checked on demand; no automatic alert is configured.");
-  if (!["healthy", "starting"].includes(data.status)) process.exitCode = 2;
+  if (check && !["healthy", "starting"].includes(data.status)) process.exitCode = 2;
 } else {
   console.error(`Recovery ${command} failed (HTTP ${status}). Check access and the sandbox configuration.`);
   process.exitCode = 1;

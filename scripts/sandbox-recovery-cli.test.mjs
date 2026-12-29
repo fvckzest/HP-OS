@@ -20,12 +20,17 @@ process.stdin.on("end", () => {
 `, { mode: 0o755 });
     for (const [state, exit] of [["healthy", 0], ["overdue", 2], ["failed", 2], ["stopped", 2]]) {
       const response = JSON.stringify({ status: state, last_success_at: null, checked_at: "2026-12-29T12:00:00Z" }) + "\n200";
-      const run = spawnSync(process.execPath, ["scripts/sandbox/recovery.mjs", "status"], {
+      const run = spawnSync(process.execPath, ["scripts/sandbox/recovery.mjs", "status", "--check"], {
         encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HPOS_SANDBOX_RECOVERY_SECRET: secret, TEST_RESPONSE: response },
       });
       assert.equal(run.status, exit, run.stderr);
       assert.match(run.stdout, new RegExp(state.toUpperCase()));
       assert.ok(!run.stdout.includes(secret) && !run.stderr.includes(secret));
     }
+    const stopped = JSON.stringify({ status: "stopped", last_success_at: null, checked_at: "2026-12-29T12:00:00Z" }) + "\n200";
+    const view = spawnSync(process.execPath, ["scripts/sandbox/recovery.mjs", "status"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HPOS_SANDBOX_RECOVERY_SECRET: secret, TEST_RESPONSE: stopped },
+    });
+    assert.equal(view.status, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
