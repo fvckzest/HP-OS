@@ -3,21 +3,21 @@ import { start } from "workflow/api";
 import { HookConflictError } from "workflow/errors";
 import { sandboxRecoveryTick, stopSandboxRecovery } from "../server/sandbox-recovery-step";
 
-// A short test run stops automatically. Normal runs roll over before the event limit.
+// The short test also exercises a handoff, then stops automatically.
 export async function sandboxRecovery(generation: string, test: boolean, sequence = 0): Promise<void> {
   "use workflow";
-  const cycles = test ? 3 : 96;
+  const cycles = test ? 2 : 96;
   for (let i = 0; i < cycles; i++) {
-    const result = await sandboxRecoveryTick(generation);
+    const result = await sandboxRecoveryTick(generation, sequence);
     if (result === "stopped") return;
     if (test && i === cycles - 1) break;
     // Bound usage on Hobby even during errors or a sustained backlog.
     await sleep(test ? "10s" : "15m");
   }
-  if (test) await stopSandboxRecovery(generation);
+  if (test && sequence > 0) await stopSandboxRecovery(generation);
   else {
     try {
-      await start(sandboxRecovery, [generation, false, sequence + 1], {
+      await start(sandboxRecovery, [generation, test, sequence + 1], {
         deploymentId: "latest",
         hook: { token: `hpos-sandbox-${generation}-${sequence + 1}`, minRetention: "1 day" },
       });

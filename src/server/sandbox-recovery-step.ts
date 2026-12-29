@@ -3,7 +3,7 @@ import { sandboxRecoveryAllowed } from "./sandbox-recovery-config";
 import { runBoundedProcessing } from "./notification-processing";
 import { processPendingTicketIssuance } from "./ticket-issuance-service";
 
-export async function sandboxRecoveryTick(generation: string): Promise<"healthy" | "backlog" | "failed" | "stopped"> {
+export async function sandboxRecoveryTick(generation: string, sequence: number): Promise<"healthy" | "backlog" | "failed" | "stopped"> {
   "use step";
   if (!sandboxRecoveryAllowed()) return "stopped";
   let client;
@@ -20,7 +20,7 @@ export async function sandboxRecoveryTick(generation: string): Promise<"healthy"
     const processing = await runBoundedProcessing("vercel_workflow");
     const issuance = await processPendingTicketIssuance();
     const backlog = processing.has_more || issuance.has_more;
-    await client.query("update hpos.sandbox_recovery_control set heartbeat_at=clock_timestamp(), last_success_at=clock_timestamp(), last_backlog=$1, last_result='ok' where singleton=true", [backlog]);
+    await client.query("update hpos.sandbox_recovery_control set heartbeat_at=clock_timestamp(), last_success_at=clock_timestamp(), last_backlog=$1, last_result=$2 where singleton=true", [backlog, `ok:${sequence}`]);
     await client.query("commit");
     return backlog ? "backlog" : "healthy";
   } catch {
